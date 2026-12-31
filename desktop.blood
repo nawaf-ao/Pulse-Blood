@@ -1,0 +1,144 @@
+/// Where the board sits on the desktop. Coordinates here are real screen pixels.
+namespace pulse.desktop
+
+pub const TITLE: str = "Pulse Blood Board"
+
+pub fn find() -> u64 needs { pulse.win.Win } { pulse.win.Win.find_window(0u64, pulse.win.wide(TITLE)) }
+
+/// Keeps at least a corner of the board on the visible desktop, whatever was saved.
+pub fn keep_visible(x: i64, y: i64, left: i64, top: i64, w: i64, h: i64) -> (i64, i64) {
+    (std.num.clamp(x, left - 300i64, left + w - 100i64), std.num.clamp(y, top, top + h - 100i64))
+}
+
+/// SWP_NOSIZE | SWP_NOACTIVATE, and SWP_NOZORDER for a plain move.
+pub fn move_to(window: u64, x: i64, y: i64) needs { pulse.win.Win } {
+    if window == 0u64 { return }
+    let left = pulse.win.Win.metric(76i32).to_i64()
+    let top = pulse.win.Win.metric(77i32).to_i64()
+    let w = pulse.win.Win.metric(78i32).to_i64()
+    let h = pulse.win.Win.metric(79i32).to_i64()
+    let (nx, ny) = keep_visible(x, y, left, top, w, h)
+    let _ = pulse.win.Win.set_window_pos(window, 0i64, nx.to_i32(), ny.to_i32(), 0i32, 0i32, 0x15u32)
+}
+
+/// Above every window, or behind them all like a desktop widget. Click-through ignores the mouse.
+pub fn apply(window: u64, topmost: bool, click_through: bool) needs { pulse.win.Win } {
+    if window == 0u64 { return }
+    let after = if topmost { -1i64 } else { 1i64 }
+    if !topmost { let _ = pulse.win.Win.set_window_pos(window, -2i64, 0i32, 0i32, 0i32, 0i32, 0x13u32) }
+    let _ = pulse.win.Win.set_window_pos(window, after, 0i32, 0i32, 0i32, 0i32, 0x13u32)
+    let style = pulse.win.Win.get_long(window, -20i32)
+    // WS_EX_TRANSPARENT | WS_EX_LAYERED
+    let next = if click_through { style | 0x80020i64 } else { style & (-1i64 ^ 0x20i64) }
+    if next != style { let _ = pulse.win.Win.set_long(window, -20i32, next) }
+}
+
+pub fn position(window: u64) -> Option<(i64, i64)> needs { pulse.win.Win } {
+    let r: [i32; 4] = [0i32, 0i32, 0i32, 0i32]
+    if window == 0u64 || pulse.win.Win.window_rect(window, mut r) == 0i32 { return .None }
+    .Some((r[0u64].to_i64(), r[1u64].to_i64()))
+}
+
+/// The whole desktop over all screens: left, top, width, height.
+pub fn whole() -> [i64; 4] needs { pulse.win.Win } {
+    [pulse.win.Win.metric(76i32).to_i64(), pulse.win.Win.metric(77i32).to_i64(), pulse.win.Win.metric(78i32).to_i64(), pulse.win.Win.metric(79i32).to_i64()]
+}
+
+/// The first screen without the taskbar: left, top, width, height.
+pub fn work() -> [i64; 4] needs { pulse.win.Win } {
+    let r: [i32; 4] = [0i32; 4]
+    if pulse.win.Win.work_area(48u32, 0u32, mut r, 0u32) == 0i32 { return [0i64, 0i64, pulse.win.Win.metric(0i32).to_i64(), pulse.win.Win.metric(1i32).to_i64()] }
+    [r[0u64].to_i64(), r[1u64].to_i64(), (r[2u64] - r[0u64]).to_i64(), (r[3u64] - r[1u64]).to_i64()]
+}
+
+/// With free cards the window covers the desktop. Only the cards belong to it; everything between them stays with the programs below.
+pub fn cut(window: u64, cards: Vec<(i32, i32, i32, i32, i32)>) needs { pulse.win.Win } {
+    if window == 0u64 { return }
+    if cards.is_empty() { let _ = pulse.win.Win.set_region(window, 0u64, 1i32); return }
+    let all = pulse.win.Win.round_region(0i32, 0i32, 0i32, 0i32, 0i32, 0i32)
+    for c in cards {
+        let one = pulse.win.Win.round_region(c.0, c.1, c.2 + 1i32, c.3 + 1i32, c.4, c.4)
+        let _ = pulse.win.Win.join_region(all, all, one, 2i32)
+        let _ = pulse.win.Win.drop_region(one)
+    }
+    // Windows owns the shape after this call and frees it itself.
+    if pulse.win.Win.set_region(window, all, 1i32) == 0i32 { let _ = pulse.win.Win.drop_region(all) }
+}
+
+/// What is in front: 2 a full-screen program, 3 a full-screen game, 4 a presentation, 0 when Windows does not say.
+pub fn front() -> i32 needs { pulse.win.Win } {
+    let state: i32 = 0i32
+    if pulse.win.Win.user_state(mut state) == 0i32 { state } else { 0i32 }
+}
+
+/// True while Windows uses its high-contrast colors.
+pub fn contrast() -> bool needs { pulse.win.Win } {
+    // SPI_GETHIGHCONTRAST fills a HIGHCONTRASTW: size, flags, address.
+    let r: [i32; 4] = [16i32, 0i32, 0i32, 0i32]
+    pulse.win.Win.work_area(66u32, 16u32, mut r, 0u32) != 0i32 && r[1u64] % 2i32 == 1i32
+}
+
+/// False when the owner turned Windows' animations off.
+pub fn animated() -> bool needs { pulse.win.Win } {
+    // SPI_GETCLIENTAREAANIMATION
+    let r: [i32; 4] = [1i32, 0i32, 0i32, 0i32]
+    pulse.win.Win.work_area(0x1042u32, 0u32, mut r, 0u32) == 0i32 || r[0u64] != 0i32
+}
+
+/// A place on the screen as Windows takes it: both numbers in one.
+fn point(x: i64, y: i64) -> u64 { ((y & 0xFFFFFFFFi64).to_u64() << 32u64) | (x & 0xFFFFFFFFi64).to_u64() }
+
+/// The window at a place on the screen.
+pub fn under(x: i64, y: i64) -> u64 needs { pulse.win.Win } { pulse.win.Win.at_point(point(x, y)) }
+
+/// The screen at a place, without its taskbar: left, top, right, bottom.
+pub fn area(x: i64, y: i64) -> [i64; 4] needs { pulse.win.Win } {
+    // MONITORINFO: size, the whole screen, its free area, flags.
+    let r: [i32; 10] = [0i32; 10]
+    r[0u64] = 40i32
+    if pulse.win.Win.screen_info(pulse.win.Win.screen_at(point(x, y), 2u32), mut r) == 0i32 { let w = work(); return [w[0u64], w[1u64], w[0u64] + w[2u64], w[1u64] + w[3u64]] }
+    [r[5u64].to_i64(), r[6u64].to_i64(), r[7u64].to_i64(), r[8u64].to_i64()]
+}
+
+pub fn cursor() -> (i64, i64) needs { pulse.win.Win } {
+    let p: [i32; 2] = [0i32, 0i32]
+    let _ = pulse.win.Win.cursor(mut p)
+    (p[0u64].to_i64(), p[1u64].to_i64())
+}
+
+/// True while the board owns the mouse, which it does from the press to the release. The state of the button itself is
+/// no use here: Windows hides it while an administrator's window is in front.
+pub fn holding() -> bool needs { pulse.win.Win } { pulse.win.Win.capture() != 0u64 }
+
+/// False when another copy is already running. Windows frees the name when this one ends.
+pub fn only_copy() -> bool needs { pulse.win.Win } {
+    let h = pulse.win.Win.create_mutex(0u64, 0i32, pulse.win.wide("Local\\PulseBlood"))
+    let first = h != 0u64 && pulse.win.Win.last_error() != 183u32
+    // A name held here as well would never become free for a later try.
+    if h != 0u64 && !first { let _ = pulse.win.Win.shut(h) }
+    first
+}
+
+/// A signal shared by all copies: starting the program again asks the running one for its settings.
+pub fn signal() -> u64 needs { pulse.win.Win } { pulse.win.Win.create_event(0u64, 0i32, 0i32, pulse.win.wide("Local\\PulseBloodOpen")) }
+
+/// Setup asks the running copy to save and end with this one.
+pub fn farewell() -> u64 needs { pulse.win.Win } { pulse.win.Win.create_event(0u64, 0i32, 0i32, pulse.win.wide("Local\\PulseBloodQuit")) }
+
+pub fn asked(event: u64) -> bool needs { pulse.win.Win } { event != 0u64 && pulse.win.Win.wait(event, 0u32) == 0u32 }
+
+pub fn now() -> pulse.cards.Now needs { pulse.win.Win, std.sys.Clock } {
+    let t: [u16; 8] = [0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16, 0u16]
+    pulse.win.Win.local_time(mut t)
+    pulse.cards.Now {
+        year: t[0u64].to_u64(), month: t[1u64].to_u64(), weekday: t[2u64].to_u64(), day: t[3u64].to_u64()
+        hour: t[4u64].to_u64(), minute: t[5u64].to_u64(), second: t[6u64].to_u64()
+        unix: std.num.max((std.sys.Clock.wall().ns / 1000000000i64), 0i64).to_u64()
+    }
+}
+
+test "a saved position from a missing screen comes back into view" {
+    assert keep_visible(5000i64, 200i64, -2560i64, 0i64, 5120i64, 1440i64) == (2460i64, 200i64)
+    assert keep_visible(40i64, -900i64, 0i64, 0i64, 2560i64, 1440i64) == (40i64, 0i64)
+    assert keep_visible(40i64, 50i64, 0i64, 0i64, 2560i64, 1440i64) == (40i64, 50i64)
+}

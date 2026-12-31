@@ -1,0 +1,35 @@
+namespace cl
+
+pub fn main() -> u8 { 0u8 }
+
+fn page_size() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("page_size.txt") ?? ""
+    std.num.parse_u64(text.trim()) ?? 25
+}
+
+test "read the page size from a file" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("page_size.txt", "50\n")?
+        assert page_size() == 50
+    }
+}
+
+test "the faster replica responds first" {
+    provide { std.tasks.Tasks.Deterministic } {
+        let source = race {
+            { std.tasks.sleep(std.time.millis(40))?; "primary" },
+            { std.tasks.sleep(std.time.millis(10))?; "replica" },
+        }
+        assert source == "replica"
+    }
+}
+
+@derive(std.Json, Eq, Show)
+struct User { id: i64, name: str }
+
+test "json both ways" {
+    let u = User { id: 7, name: "Ada \"L\"" }
+    let text = std.json.encode(u)
+    assert text == "{\"id\":7,\"name\":\"Ada \\\"L\\\"\"}"
+    assert std.json.decode<User>(text)? == u
+}

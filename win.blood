@@ -1,0 +1,211 @@
+/// The Windows calls Pulse Blood needs, declared directly in Blood. There is no C code here.
+namespace pulse.win
+
+@repr(C) @derive(Copy)
+pub struct MemoryStatus {
+    length: u32 = 64u32
+    load: u32 = 0u32
+    total_phys: u64 = 0u64
+    avail_phys: u64 = 0u64
+    total_page: u64 = 0u64
+    avail_page: u64 = 0u64
+    total_virtual: u64 = 0u64
+    avail_virtual: u64 = 0u64
+    avail_extended: u64 = 0u64
+}
+
+/// PDH_FMT_COUNTERVALUE holding a double.
+@repr(C) @derive(Copy)
+pub struct CounterValue { status: u32 = 0u32, reserved: u32 = 0u32, value: f64 = 0.0 }
+
+@repr(C) @derive(Copy) pub struct NvUtil { gpu: u32 = 0u32, memory: u32 = 0u32 }
+@repr(C) @derive(Copy) pub struct NvMemory { total: u64 = 0u64, free: u64 = 0u64, used: u64 = 0u64 }
+
+pub extern service Win {
+    fn system_times(mut idle: u64, mut kernel: u64, mut user: u64) -> i32 = "GetSystemTimes"
+    fn memory(mut m: MemoryStatus) -> i32 = "GlobalMemoryStatusEx"
+    fn local_time(@ptr mut st: [u16]) = "GetLocalTime"
+    fn ticks() -> u64 = "GetTickCount64"
+    fn awake(mut t: u64) -> i32 = "QueryUnbiasedInterruptTime"
+    fn best_interface(dest: u32, mut index: u32) -> u32 = "GetBestInterface"
+    fn if_entry(@ptr mut row: [u8]) -> u32 = "GetIfEntry2"
+    fn adapter_id(@ptr name: [u16], mut id: u64) -> u32 = "ConvertInterfaceAliasToLuid"
+    fn round_region(l: i32, t: i32, r: i32, b: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn"
+    fn join_region(out: u64, a: u64, b: u64, mode: i32) -> i32 = "CombineRgn"
+    fn set_region(window: u64, shape: u64, redraw: i32) -> i32 = "SetWindowRgn"
+    fn drop_region(o: u64) -> i32 = "DeleteObject"
+    fn dpi() -> u32 = "GetDpiForSystem"
+    fn is_admin() -> i32 = "IsUserAnAdmin"
+    fn work_area(what: u32, zero: u32, @ptr mut r: [i32], flags: u32) -> i32 = "SystemParametersInfoW"
+    fn user_state(mut state: i32) -> i32 = "SHQueryUserNotificationState"
+    fn logical_drives() -> u32 = "GetLogicalDrives"
+    fn drive_type(@ptr root: [u16]) -> u32 = "GetDriveTypeW"
+    fn disk_space(@ptr root: [u16], mut caller: u64, mut total: u64, mut free: u64) -> i32 = "GetDiskFreeSpaceExW"
+    fn pdh_open(source: u64, user: u64, mut query: u64) -> u32 = "PdhOpenQueryW"
+    fn pdh_add(query: u64, @ptr path: [u16], user: u64, mut counter: u64) -> u32 = "PdhAddEnglishCounterW"
+    fn pdh_collect(query: u64) -> u32 = "PdhCollectQueryData"
+    fn pdh_value(counter: u64, format: u32, kind: u64, mut value: CounterValue) -> u32 = "PdhGetFormattedCounterValue"
+    fn pdh_close(query: u64) -> u32 = "PdhCloseQuery"
+    fn pdh_drop(counter: u64) -> u32 = "PdhRemoveCounter"
+    fn addresses(@ptr mut table: [u32], mut size: u32, sorted: i32) -> u32 = "GetIpAddrTable"
+    fn at_point(point: u64) -> u64 = "WindowFromPoint"
+    fn load_library(@ptr name: [u16], file: u64, flags: u32) -> u64 = "LoadLibraryExW"
+    fn proc(module: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress"
+    fn find_window(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn set_window_pos(window: u64, after: i64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn window_rect(window: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect"
+    fn cursor(@ptr mut p: [i32]) -> i32 = "GetCursorPos"
+    fn metric(which: i32) -> i32 = "GetSystemMetrics"
+    fn get_long(window: u64, index: i32) -> i64 = "GetWindowLongPtrW"
+    fn set_long(window: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW"
+    fn create_mutex(security: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn key(code: i32) -> i16 = "GetAsyncKeyState"
+    fn capture() -> u64 = "GetCapture"
+    fn create_event(security: u64, manual: i32, set: i32, @ptr name: [u16]) -> u64 = "CreateEventW"
+    fn set_event(event: u64) -> i32 = "SetEvent"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn last_error() -> u32 = "GetLastError"
+    fn foreground() -> u64 = "GetForegroundWindow"
+    fn screen_at(point: u64, flags: u32) -> u64 = "MonitorFromPoint"
+    fn screen_info(screen: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW"
+    fn own_pid() -> u32 = "GetCurrentProcessId"
+    fn exit_code(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn message(window: u64, @ptr text: [u16], @ptr title: [u16], kind: u32) -> i32 = "MessageBoxW"
+    fn std_handle(which: i32) -> u64 = "GetStdHandle"
+    fn set_std_handle(which: i32, handle: u64) -> i32 = "SetStdHandle"
+    fn shut(handle: u64) -> i32 = "CloseHandle"
+    @indirect fn nv_init(fp: u64) -> i32
+    @indirect fn nv_device(fp: u64, index: u32, mut device: u64) -> i32
+    @indirect fn nv_util(fp: u64, device: u64, mut u: NvUtil) -> i32
+    @indirect fn nv_memory(fp: u64, device: u64, mut m: NvMemory) -> i32
+    @indirect fn nv_temp(fp: u64, device: u64, kind: u32, mut t: u32) -> i32
+    @indirect fn nv_power(fp: u64, device: u64, mut mw: u32) -> i32
+}
+
+/// Calls that Windows allows from any thread, for the background workers.
+pub shareable extern service Work {
+    fn route(dest: u32, source: u32, @ptr mut row: [u32]) -> u32 = "GetBestRoute"
+    fn expand(source: u64, @ptr path: [u16], @ptr mut list: [u16], mut size: u32, flags: u32) -> u32 = "PdhExpandWildCardPathW"
+    fn pdh_open(source: u64, user: u64, mut query: u64) -> u32 = "PdhOpenQueryW"
+    fn pdh_add(query: u64, @ptr path: [u16], user: u64, mut counter: u64) -> u32 = "PdhAddEnglishCounterW"
+    fn pdh_collect(query: u64) -> u32 = "PdhCollectQueryData"
+    fn pdh_value(counter: u64, format: u32, kind: u64, mut value: CounterValue) -> u32 = "PdhGetFormattedCounterValue"
+    fn pdh_close(query: u64) -> u32 = "PdhCloseQuery"
+    fn icmp_open() -> u64 = "IcmpCreateFile"
+    fn icmp_echo(icmp: u64, dest: u32, @ptr data: [u8], size: u16, options: u64, @ptr mut reply: [u64], reply_size: u32, timeout: u32) -> u32 = "IcmpSendEcho"
+    fn icmp_close(icmp: u64) -> i32 = "IcmpCloseHandle"
+    fn create_file(@ptr path: [u16], access: u32, share: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn device_control(file: u64, code: u32, @ptr query: [u32], size: u32, @ptr mut reply: [u8], capacity: u32, mut length: u32, overlapped: u64) -> i32 = "DeviceIoControl"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn snapshot(flags: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot"
+    fn first(snap: u64, @ptr mut entry: [u32]) -> i32 = "Process32FirstW"
+    fn next(snap: u64, @ptr mut entry: [u32]) -> i32 = "Process32NextW"
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn process_times(process: u64, mut created: u64, mut ended: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+    fn process_memory(process: u64, @ptr mut counters: [u64], size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn process_io(process: u64, @ptr mut counters: [u64]) -> i32 = "GetProcessIoCounters"
+    fn connections(@ptr mut table: [u32], mut size: u32, sorted: i32, family: i32, kind: i32, zero: i32) -> u32 = "GetExtendedTcpTable"
+    fn flow(@ptr mut row: [u32], kind: i32, @ptr mut on: [u8], on_version: u32, on_size: u32, still: u64, still_version: u32, still_size: u32, @ptr mut data: [u64], version: u32, size: u32) -> u32 = "GetPerTcpConnectionEStats"
+    fn start(window: u64, @ptr verb: [u16], @ptr file: [u16], @ptr args: [u16], folder: u64, show: i32) -> i64 = "ShellExecuteW"
+    fn open_name(@ptr mut o: [u64]) -> i32 = "GetOpenFileNameW"
+    fn save_name(@ptr mut o: [u64]) -> i32 = "GetSaveFileNameW"
+    fn memory(flags: u32, size: u64) -> u64 = "LocalAlloc"
+    fn item(@ptr path: [u16]) -> u64 = "ILCreateFromPathW"
+    fn item_size(item: u64) -> u32 = "ILGetSize"
+    fn free_item(item: u64) = "ILFree"
+    fn free(at: u64) -> u64 = "LocalFree"
+    fn put(to: u64, @ptr from: [u16], size: u64) = "RtlMoveMemory"
+    fn get(@ptr mut to: [u16], from: u64, size: u64) = "RtlMoveMemory"
+}
+
+/// Windows' own file window. `kinds` holds names and patterns with a bar between them. Empty when the owner closes it.
+pub fn choose_file(title: str, kinds: str, name: str, saving: bool) -> str needs { Work } {
+    let texts: Vec<Vec<u16>> = [wide("$kinds|"), wide(title), wide("json")]
+    for i in 0u64..texts[0u64].len() { if texts[0u64][i] == 124u16 { texts[0u64][i] = 0u16 } }
+    let at: [u64; 4] = [0u64; 4]
+    for i in 0u64..3u64 { at[i] = Work.memory(0x40u32, texts[i].len() * 2u64 + 4u64); if at[i] != 0u64 { Work.put(at[i], texts[i], texts[i].len() * 2u64) } }
+    // LMEM_ZEROINIT, room for 1024 characters.
+    at[3u64] = Work.memory(0x40u32, 2048u64)
+    let out = ""
+    if at[0u64] != 0u64 && at[1u64] != 0u64 && at[2u64] != 0u64 && at[3u64] != 0u64 {
+        let start = wide(name)
+        Work.put(at[3u64], start, start.len() * 2u64)
+        // OPENFILENAMEW, 152 bytes on 64-bit Windows.
+        let o: [u64; 19] = [0u64; 19]
+        o[0u64] = 152u64
+        o[3u64] = at[0u64]
+        o[5u64] = 1u64 << 32u64
+        o[6u64] = at[3u64]
+        o[7u64] = 1024u64
+        o[11u64] = at[1u64]
+        // Explorer look, no network button, not in the recent list, never a different current folder.
+        o[12u64] = if saving { 0x20A0806u64 | 8u64 } else { 0x20A180Cu64 }
+        o[13u64] = if saving { at[2u64] } else { 0u64 }
+        let ok = if saving { Work.save_name(mut o) } else { Work.open_name(mut o) }
+        if ok != 0i32 {
+            let units: Vec<u16> = Vec.filled(1024u64, 0u16)
+            Work.get(mut units, at[3u64], 2048u64)
+            out = narrow(units)
+        }
+    }
+    for a in at { if a != 0u64 { let _ = Work.free(a) } }
+    out
+}
+
+/// Text up to the first zero.
+pub fn narrow(units: Vec<u16>) -> str {
+    let out = ""
+    let high: u32 = 0u32
+    for u in units {
+        let n = u.to_u32()
+        if n == 0u32 { break }
+        if n >= 0xD800u32 && n < 0xDC00u32 { high = n - 0xD800u32; continue }
+        if n >= 0xDC00u32 && n < 0xE000u32 { std.text.push_scalar(mut out, 0x10000u32 + (high << 10u32) + (n - 0xDC00u32)); continue }
+        std.text.push_scalar(mut out, n)
+    }
+    out
+}
+
+/// NUL-terminated UTF-16 for a Windows call.
+pub fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() {
+        let v: u32 = c
+        if v < 0x10000u32 {
+            out.push(v.to_u16())
+        } else {
+            let r = v - 0x10000u32
+            out.push((0xD800u32 + (r >> 10u32)).to_u16())
+            out.push((0xDC00u32 + (r & 0x3FFu32)).to_u16())
+        }
+    }
+    out.push(0u16)
+    out
+}
+
+/// Little-endian u64 at `at`.
+pub fn le64(b: [u8], at: u64) -> u64 {
+    let v: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 8u64 {
+        v = v | (b[at + i].to_u64() << (i * 8u64))
+        i += 1u64
+    }
+    v
+}
+
+test "wide text ends with a zero" {
+    let w = wide("C:")
+    assert w.len() == 3u64
+    assert w[0u64] == 67u16
+    assert w[2u64] == 0u16
+}
+
+test "text survives the way to Windows and back" {
+    for t in ["C:\\a b\\ü.json", "", "x𝄞y"] { assert narrow(wide(t)) == t }
+}
+
+test "little-endian numbers" {
+    let b: [u8; 8] = [1u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert le64(b, 0u64) == 513u64
+}

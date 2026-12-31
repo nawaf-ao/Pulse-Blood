@@ -1,0 +1,60 @@
+/// NVIDIA readings through the driver's own library, found at run time so PCs without it still work.
+/// Calling a function by address needs `std.Unsafe`, which Blood allows only for the root program.
+namespace pulse.gpu
+
+pub fn open() -> pulse.readings.Nv needs { pulse.win.Win } {
+    let nv = pulse.readings.Nv {}
+    // 0x800 loads from System32 only, never from the current folder.
+    let lib = pulse.win.Win.load_library(pulse.win.wide("nvml.dll"), 0u64, 0x800u32)
+    if lib == 0u64 { return nv }
+    let init = pulse.win.Win.proc(lib, c"nvmlInit_v2")
+    let device = pulse.win.Win.proc(lib, c"nvmlDeviceGetHandleByIndex_v2")
+    if init == 0u64 || device == 0u64 { return nv }
+    if pulse.win.Win.nv_init(init) != 0i32 { return nv }
+    let handle: u64 = 0u64
+    if pulse.win.Win.nv_device(device, 0u32, mut handle) != 0i32 { return nv }
+    nv.device = handle
+    nv.util = pulse.win.Win.proc(lib, c"nvmlDeviceGetUtilizationRates")
+    nv.memory = pulse.win.Win.proc(lib, c"nvmlDeviceGetMemoryInfo")
+    nv.temp = pulse.win.Win.proc(lib, c"nvmlDeviceGetTemperature")
+    nv.power = pulse.win.Win.proc(lib, c"nvmlDeviceGetPowerUsage")
+    nv
+}
+
+pub fn sample(mut r: pulse.readings.Readings) needs { pulse.win.Win } {
+    let nv = r.nv
+    if nv.device == 0u64 {
+        r.gpu.set(-1.0, "No NVIDIA driver")
+        r.vram.set(-1.0, "No NVIDIA driver")
+        return
+    }
+    r.watts = -1.0
+    r.vram_gib = -1.0
+    let detail = ""
+    if nv.temp != 0u64 {
+        let t: u32 = 0u32
+        if pulse.win.Win.nv_temp(nv.temp, nv.device, 0u32, mut t) == 0i32 { detail = "${t}°C" }
+    }
+    if nv.power != 0u64 {
+        let mw: u32 = 0u32
+        if pulse.win.Win.nv_power(nv.power, nv.device, mut mw) == 0i32 {
+            r.watts = mw.to_f64() / 1000.0
+            detail = "$detail · ${pulse.readings.whole(mw.to_f64() / 1000.0)} W"
+        }
+    }
+    let u = pulse.win.NvUtil {}
+    if nv.util != 0u64 && pulse.win.Win.nv_util(nv.util, nv.device, mut u) == 0i32 {
+        r.gpu.set(u.gpu.to_f64(), detail)
+    } else {
+        r.gpu.set(-1.0, "Unavailable")
+    }
+    let m = pulse.win.NvMemory {}
+    if nv.memory != 0u64 && pulse.win.Win.nv_memory(nv.memory, nv.device, mut m) == 0i32 && m.total > 0u64 {
+        r.vram_gib = pulse.readings.gib(m.used)
+        let used = pulse.readings.fixed1(pulse.readings.gib(m.used))
+        let total = pulse.readings.fixed1(pulse.readings.gib(m.total))
+        r.vram.set(100.0 * m.used.to_f64() / m.total.to_f64(), "$used of $total GiB")
+    } else {
+        r.vram.set(-1.0, "Unavailable")
+    }
+}

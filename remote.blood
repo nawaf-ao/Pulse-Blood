@@ -1,0 +1,375 @@
+/// Other computers and NAS boxes over Windows' own SSH client. The owner sets up trust and a default key beforehand;
+/// nothing here changes an SSH file, sends a password or runs a command that was typed in.
+namespace pulse.remote
+
+pub const SLOTS: u64 = 4u64
+pub const AUTO: u64 = 0u64
+pub const LINUX: u64 = 1u64
+pub const MAC: u64 = 2u64
+pub const WINDOWS: u64 = 3u64
+pub const SYSTEMS: [str; 4] = ["Automatic", "Linux, NAS or Pi", "macOS", "Windows"]
+
+/// One device. An empty host is an empty slot.
+@derive(std.Json, Eq)
+pub struct Device {
+    on: bool = false
+    name: str = ""
+    host: str = ""
+    user: str = ""
+    port: u64 = 22u64
+    system: u64 = 0u64
+    first: str = "/"
+    second: str = ""
+    seconds: u64 = 30u64
+    alerts: bool = true
+    storage: bool = false
+}
+
+fn letter(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+fn digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+
+/// Only letters, digits and the given extra characters.
+fn plain(s: str, extra: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = std.text.byte(s, i)
+        let ok = letter(b) || digit(b)
+        for j in 0u64..extra.len() { if std.text.byte(extra, j) == b { ok = true } }
+        if !ok { return false }
+    }
+    !s.is_empty()
+}
+
+fn numeric(s: str) -> bool { for i in 0u64..s.len() { let b = std.text.byte(s, i); if !digit(b) && b != 46u8 { return false } }; !s.is_empty() }
+
+/// A name, an IPv4 or an IPv6 address. Never an option, a list or an alias with other characters.
+pub fn host_ok(host: str) -> bool {
+    if host.is_empty() || host.len() > 253u64 { return false }
+    if host.contains(":") { return plain(host, ":.") && host.len() <= 45u64 && host.split(":").len() >= 3u64 && hex_only(host) }
+    if numeric(host) {
+        let parts = host.split(".")
+        if parts.len() != 4u64 { return false }
+        for p in parts { let .Some(n) = pulse.parse.number(p) else { return false }; if n > 255u64 || "$n" != p { return false } }
+        return true
+    }
+    for part in host.split(".") {
+        if part.len() > 63u64 || !plain(part, "-") || part.starts_with("-") || part.ends_with("-") { return false }
+    }
+    true
+}
+
+fn hex_only(s: str) -> bool {
+    for i in 0u64..s.len() { let b = std.text.byte(s, i); if !(digit(b) || b == 58u8 || b == 46u8 || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)) { return false } }
+    true
+}
+
+pub fn user_ok(user: str) -> bool {
+    if user.is_empty() || user.len() > 64u64 || !plain(user, "_.-") { return false }
+    let b = std.text.byte(user, 0u64)
+    letter(b) || b == 95u8
+}
+
+/// "/", "/mnt/data" or, on Windows, "C:".
+pub fn path_ok(path: str, system: u64) -> bool {
+    if path == "/" { return true }
+    if system == WINDOWS { return path.len() == 2u64 && letter(std.text.byte(path, 0u64)) && path.ends_with(":") }
+    if path.len() < 2u64 || path.len() > 256u64 || !path.starts_with("/") { return false }
+    for part in (path.strip_prefix("/") ?? "").split("/") { if part == "." || part == ".." || !plain(part, "_.-") { return false } }
+    true
+}
+
+fn same_path(a: str, b: str, system: u64) -> bool { if system == WINDOWS { pulse.parse.lower(a) == pulse.parse.lower(b) } else { a == b } }
+
+/// What is wrong with a device, empty when it can be used.
+pub fn Device.problem(d: Device) -> str {
+    let long: u64 = 0u64
+    for c in d.name.chars() { let v: u32 = c; long += 1u64; if v < 32u32 || (v >= 127u32 && v < 160u32) || (v >= 0x200Bu32 && v <= 0x200Fu32) || (v >= 0x2028u32 && v <= 0x202Eu32) || v == 0xFEFFu32 { return "Use a short name without hidden characters." } }
+    if long > 16u64 { return "Use a name of 16 letters or fewer." }
+    if d.system > WINDOWS || (d.seconds != 15u64 && d.seconds != 30u64) { return "Choose a system and how often to ask." }
+    if d.host.is_empty() && d.user.is_empty() && d.name.is_empty() && !d.on { return "" }
+    if !host_ok(d.host) { return "Check the host name or IP address." }
+    if !user_ok(d.user) { return "Check the username." }
+    if d.port == 0u64 || d.port > 65535u64 { return "The SSH port is a number from 1 to 65535." }
+    if !path_ok(d.first, d.system) { return "Check the volume path." }
+    if !d.second.is_empty() && !path_ok(d.second, d.system) { return "Check the second path." }
+    if !d.second.is_empty() && same_path(d.first, d.second, d.system) { return "The two paths are the same." }
+    ""
+}
+
+pub fn Device.ready(d: Device) -> bool { !d.host.is_empty() && d.problem().is_empty() }
+
+/// The first version kept only `user@host` of one NAS.
+pub fn from_nas(text: str, alerts: bool) -> Device {
+    let a = text.split("@")
+    if a.len() != 2u64 { return Device {} }
+    let d = Device { on: true, name: "Older NAS", user: a[0u64].clone(), host: a[1u64].clone(), system: LINUX, first: "/volume1", second: "/volume2", storage: true, alerts: alerts }
+    if d.ready() { d } else { Device {} }
+}
+
+pub const OPTIONS: [str; 32] = ["-F", "none", "-T", "-a", "-x", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "PreferredAuthentications=publickey", "-o", "IdentitiesOnly=yes"
+    "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "LogLevel=ERROR", "-o", "ClearAllForwardings=yes", "-o", "ConnectTimeout=4", "-o", "ConnectionAttempts=1", "-p"]
+
+/// What each step asks the device to run. 4 checks for Windows after an empty answer to `uname`.
+pub fn command(system: u64) -> Vec<str> {
+    match system {
+        0u64 => ["uname", "-s"]
+        4u64 => ["cmd.exe", "/d", "/c", "ver"]
+        3u64 => ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded(WINDOWS_PROBE)]
+        _ => ["/bin/sh", "-s"]
+    }
+}
+
+/// UTF-16 in base64, the form in which PowerShell takes a whole script as one word.
+pub fn encoded(script: str) -> str {
+    let bytes: Vec<u8> = []
+    for c in script.chars() { let v: u32 = c; bytes.push((v & 255u32).to_u8()); bytes.push(((v >> 8u32) & 255u32).to_u8()) }
+    std.enc.base64_str(bytes, .Standard)
+}
+
+/// The script for a Unix shell. It goes in through standard input, so the login shell sees only a fixed command.
+pub fn script(d: Device, system: u64) -> str {
+    let paths = "'${d.first}'${if d.second.is_empty() { "" } else { " '${d.second}'" }}"
+    let name = if system == MAC { "mac" } else { "linux" }
+    let head = "export LC_ALL=C PATH=/usr/bin:/bin:/usr/sbin:/sbin\n[ \"$$(uname -s)\" = ${if system == MAC { "Darwin" } else { "Linux" }} ] || exit 1\necho 'PULSE1 $name'\n"
+    let disks = "df -Pk $paths 2>/dev/null | awk 'NR>1 && NF==6 {print \"VOL\",$$2,$$3,$$4,$$5,$$6}'\n"
+    "$head$disks${if system == MAC { MAC_PROBE } else { LINUX_PROBE }}\necho 'PULSE1 end'\n".replace("\r", "")
+}
+
+const LINUX_PROBE: str = r#"awk '{print "TIME",$1}' /proc/uptime
+awk '{print $1,$2,$3}' /proc/loadavg
+awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2; ok=1} /^MemFree:|^Buffers:|^Cached:/ {f+=$2}
+     END {if(t>0) printf "RAM %.0f\n",100*(1-(ok?a:f)/t)}' /proc/meminfo
+awk 'NR==FNR {if($2=="00000000" && !dev) dev=$1; next}
+     $1==dev":" {print "NET",dev,$2,$10}' /proc/net/route /proc/net/dev
+for d in /sys/class/hwmon/hwmon*; do
+  if grep -Eq '^(coretemp|k10temp|cpu_thermal|cpu-thermal)$' "$d/name" 2>/dev/null; then cat "$d"/temp*_input 2>/dev/null; fi
+done | sort -nr | head -1 | awk '{print "TEMP",$1}'
+for d in /sys/class/thermal/thermal_zone*; do
+  if grep -Eiq '^(cpu[-_]?thermal|cpu[-_]?therm|x86_pkg_temp|soc[-_]?thermal)$' "$d/type" 2>/dev/null; then cat "$d/temp" 2>/dev/null; fi
+done | sort -nr | head -1 | awk '{print "TEMP",$1}'
+if [ -x /usr/bin/nvidia-smi ]; then
+  /usr/bin/nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | sort -nr | head -1 | awk '{print "GPU",$1}'
+fi
+{ head -1 /proc/stat; sleep 1; head -1 /proc/stat; } |
+  awk '/^cpu / {t=$2+$3+$4+$5+$6+$7+$8+$9; i=$5+$6
+    if(NR==2 && t>pt) printf "CPU %.0f\n",100*(1-(i-pi)/(t-pt))
+    pt=t; pi=i}'"#
+
+const MAC_PROBE: str = r#"sysctl -n kern.boottime | awk -v now="$(date +%s)" '{if($4+0>0) printf "TIME %.0f\n",now-($4+0)}'
+vm_stat | awk -v t="$(sysctl -n hw.memsize)" '/page size of/ {size=$(NF-1)}
+     /^Pages free:|^Pages inactive:/ {f+=$NF; ok=1}
+     END {if(t>0 && size>0 && ok) printf "RAM %.0f\n",100*(1-(f*size)/t)}'
+dev=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2; exit}')
+netstat -ibn | awk -v dev="$dev" '$1==dev && $3~/^<Link/ {print "NET",dev,$7,$10; exit}'
+top -l 2 -n 0 | awk '/^CPU usage:/ {idle=$(NF-1); ok=1}
+     END {if(ok) printf "CPU %.0f\n",100-idle}'"#
+
+/// No path or other text from the settings enters this script.
+const WINDOWS_PROBE: str = r#"$ErrorActionPreference='SilentlyContinue'
+$ProgressPreference='SilentlyContinue'
+$os=Get-CimInstance Win32_OperatingSystem
+if(!$os){exit 1}
+'PULSE1 windows'
+'SYSTEM '+$os.SystemDrive
+'TIME '+[long]((Get-Date)-$os.LastBootUpTime).TotalSeconds
+if($os.TotalVisibleMemorySize){'RAM '+[int](100*(1-$os.FreePhysicalMemory/$os.TotalVisibleMemorySize))}
+$cpu=Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'"
+if($null -ne $cpu.PercentProcessorTime){'CPU '+$cpu.PercentProcessorTime}
+foreach($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3'){
+ if($d.Size -and $null -ne $d.FreeSpace){
+  $used=$d.Size-$d.FreeSpace
+  'VOL {0} {1} {2} {3}% {4}' -f [long]($d.Size/1KB),[long]($used/1KB),[long]($d.FreeSpace/1KB),[int](100*$used/$d.Size),$d.DeviceID
+ }
+}
+$idx=(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Sort-Object {$_.RouteMetric+$_.InterfaceMetric} | Select-Object -First 1).InterfaceIndex
+if($idx){
+ $a=Get-NetAdapter -InterfaceIndex $idx
+ if($a){$s=$a | Get-NetAdapterStatistics
+ if($null -ne $s.ReceivedBytes -and $null -ne $s.SentBytes){'NET if{0} {1} {2}' -f $idx,$s.ReceivedBytes,$s.SentBytes}}
+}
+foreach($exe in @("$env:SystemRoot\System32\nvidia-smi.exe","$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe")){
+ if(Test-Path -LiteralPath $exe){
+  & $exe '--query-gpu=utilization.gpu' '--format=csv,noheader,nounits' | ForEach-Object {'GPU '+$_}
+  break
+ }
+}
+'PULSE1 end'
+exit 0"#
+
+/// The system behind an answer to `uname -s`.
+pub fn identify(answer: str) -> u64 { match answer.trim() { "Linux" => LINUX, "Darwin" => MAC, _ => AUTO } }
+
+pub fn is_windows(answer: str) -> bool {
+    let s = pulse.parse.lower(answer.trim())
+    s.starts_with("microsoft windows [") && s.ends_with("]") && s.len() < 120u64 && !s.contains("\n") && s.contains(".")
+}
+
+/// Network counters of the last answer, for transfer rates.
+pub struct Last { device: str = "", time: f64 = 0.0, rx: f64 = 0.0, tx: f64 = 0.0 }
+
+pub fn failure(why: str) -> pulse.slow.Triple { pulse.slow.Triple { status: "Unreachable", failed: true, foot: "No response from device", detail: why.clone() } }
+
+/// KiB as the original writes them.
+fn size(kib: f64) -> str {
+    if kib >= 1073741824.0 { "${two(kib / 1073741824.0)} TiB" } else if kib >= 1048576.0 { "${two(kib / 1048576.0)} GiB" } else if kib >= 1024.0 { "${pulse.readings.fixed1(kib / 1024.0)} MiB" } else { "${pulse.readings.whole(kib)} KiB" }
+}
+
+fn two(x: f64) -> str { let n = (x * 100.0 + 0.5).to_u64(); let s = "${n / 100u64}.${(100u64 + n % 100u64)}"; let a = s.split("."); let f = a[1u64].strip_prefix("1") ?? "00"; if f == "00" { a[0u64].clone() } else { "${a[0u64]}.${f.strip_suffix("0") ?? f}" } }
+
+fn lasted(seconds: f64) -> str {
+    let m = seconds.to_u64() / 60u64
+    let d = m / 1440u64
+    let h = m / 60u64 % 24u64
+    if d > 0u64 { "${d}d ${h}h ${m % 60u64}m" } else { "${h}h ${m % 60u64}m" }
+}
+
+/// Turns one answer into a card. Anything unexpected is refused or left out, and is never shown.
+pub fn decode(answer: str, d: Device, system: u64, last: Last) -> (pulse.slow.Triple, Last) {
+    let none = Last {}
+    if answer.len() > 16384u64 { return (failure("The answer was too long."), none) }
+    let raw = answer.replace("\r\n", "\n").trim()
+    let name = match system { 2u64 => "mac", 3u64 => "windows", _ => "linux" }
+    if !raw.starts_with("PULSE1 $name\n") || !raw.ends_with("\nPULSE1 end") { return (failure("Incomplete answer. Check the operating system chosen for this device."), none) }
+    let first = d.first.clone()
+    let second = d.second.clone()
+    if system == WINDOWS {
+        let home = ""
+        for line in raw.split("\n") { if line.starts_with("SYSTEM ") { home = (line.strip_prefix("SYSTEM ") ?? "").trim() } }
+        if !path_ok(home, WINDOWS) || home == "/" { return (failure("The system drive is missing from the answer."), none) }
+        if first == "/" { first = home.clone() }
+        if second == "/" { second = home.clone() }
+        if same_path(first, second, WINDOWS) { return (failure("Choose two different drives."), none) }
+    }
+    let one = ""
+    let two = ""
+    let share: [str; 2] = ["—", "—"]
+    let cpu = "—"
+    let ram = "—"
+    let load = ""
+    let gpu: i64 = -1i64
+    let hot: u64 = 0u64
+    let full = false
+    let next = Last {}
+    for row in raw.split("\n") {
+        let line = row.trim()
+        let a = line.split_whitespace()
+        if a.len() == 6u64 && a[0u64] == "VOL" && (same_path(a[5u64], first, system) || same_path(a[5u64], second, system)) {
+            let .Some(used) = pulse.parse.percent(a[4u64]) else { return (failure("The device sent an impossible capacity."), none) }
+            let .Some(total) = pulse.parse.number(a[1u64]) else { return (failure("The device sent an impossible capacity."), none) }
+            let .Some(taken) = pulse.parse.number(a[2u64]) else { return (failure("The device sent an impossible capacity."), none) }
+            let .Some(left) = pulse.parse.number(a[3u64]) else { return (failure("The device sent an impossible capacity."), none) }
+            if total == 0u64 || taken > total || left > total { return (failure("The device sent an impossible capacity."), none) }
+            if used >= 95.0 { full = true }
+            let text = "${size(taken.to_f64())} / ${size(total.to_f64())} used (${a[4u64]}), ${size(left.to_f64())} available"
+            if same_path(a[5u64], first, system) { one = text; share[0u64] = a[4u64].clone() } else { two = text; share[1u64] = a[4u64].clone() }
+        } else if a.len() == 3u64 && numeric(a[0u64]) && numeric(a[1u64]) && numeric(a[2u64]) && a[0u64].contains(".") { load = line.clone() }
+        else if a.len() == 4u64 && a[0u64] == "NET" && a[1u64].len() <= 32u64 && plain(a[1u64], "._-") {
+            if pulse.parse.number(a[2u64]) is .Some(rx) && pulse.parse.number(a[3u64]) is .Some(tx) { next.device = a[1u64].clone(); next.rx = rx.to_f64(); next.tx = tx.to_f64() }
+        } else if a.len() == 2u64 && a[0u64] == "TIME" && numeric(a[1u64]) && a[1u64].len() <= 17u64 { next.time = std.num.parse_f64(a[1u64]) ?? 0.0 }
+        else if a.len() == 2u64 {
+            let .Some(n) = pulse.parse.number(a[1u64]) else { continue }
+            if a[0u64] == "TEMP" && n < 150000u64 { hot = std.num.max(hot, n) }
+            if n > 100u64 { continue }
+            if a[0u64] == "CPU" { cpu = "$n%" }
+            if a[0u64] == "RAM" { ram = "$n%" }
+            if a[0u64] == "GPU" { gpu = std.num.max(gpu, n.to_i64()) }
+        }
+    }
+    if one.is_empty() && two.is_empty() && load.is_empty() && next.time == 0.0 && cpu == "—" && ram == "—" { return (failure("No known readings. Check the device and its volume paths."), none) }
+    let temp = if hot > 0u64 { "${pulse.readings.whole(hot.to_f64() / 1000.0)} °C" } else { "—" }
+    let speed = if next.device.is_empty() || next.time == 0.0 { "Network counters unavailable" } else { "Measuring transfer rates…" }
+    let dt = next.time - last.time
+    if !next.device.is_empty() && next.device == last.device && last.time > 0.0 && dt >= 1.0 && dt <= 90.0 && next.rx >= last.rx && next.tx >= last.tx {
+        speed = "↓  ${pulse.parse.rate((next.rx - last.rx) / dt)}       ↑  ${pulse.parse.rate((next.tx - last.tx) / dt)}"
+    }
+    let partial = one.is_empty() || (!second.is_empty() && two.is_empty())
+    let detail = "${match system { 2u64 => "macOS", 3u64 => "Windows", _ => "Linux" }} online${if partial { " (capacity incomplete)" } else { "" }}\nCPU   $cpu   ·   Memory   $ram"
+    if gpu >= 0i64 { detail = "$detail\nNVIDIA GPU   $gpu%" }
+    detail = "$detail\n# Volumes\n$first   ${if one.is_empty() { "unavailable" } else { one.clone() }}"
+    if !second.is_empty() { detail = "$detail\n$second   ${if two.is_empty() { "unavailable" } else { two.clone() }}" }
+    detail = "$detail\n# System"
+    if next.time > 0.0 { detail = "$detail\nUptime   ${lasted(next.time)}" }
+    if !load.is_empty() { detail = "$detail\nLoad (1/5/15 min)   $load" }
+    if hot > 0u64 { detail = "$detail\nHottest CPU sensor   $temp" }
+    detail = "$detail\n# Network\nInterface   ${if next.device.is_empty() { "—" } else { next.device.clone() }}\n$speed\nDown is received and up is sent by the device."
+    (pulse.slow.Triple {
+        status: if full { "Storage ≥ 95%" } else if partial { "Online · partial" } else { "Online" }
+        warn: full || partial
+        a: if d.storage { share[0u64].clone() } else { cpu }
+        b: if d.storage { share[1u64].clone() } else { ram }
+        c: if d.storage { temp } else { share[0u64].clone() }
+        foot: speed, detail: detail
+    }, next)
+}
+
+fn sample() -> Device { Device { host: "host.invalid", user: "reader" } }
+
+test "a device's settings can never become an SSH option or a command" {
+    assert Device { host: "storage.example", user: "reader", port: 2222u64, first: "/mnt/archive" }.ready()
+    for bad in ["-F", "a b", "a\n", "a;id", "a'", "a\"", "a$$HOME", "a|b", "a@b", "a/../x"] {
+        assert !(Device { host: bad.clone(), ..sample() }.ready())
+        assert !(Device { user: bad.clone(), ..sample() }.ready())
+        if bad != "-F" { assert !(Device { first: "/mnt/$bad", ..sample() }.ready()) }
+    }
+    assert !(Device { port: 0u64, ..sample() }.ready()) && !(Device { port: 65536u64, ..sample() }.ready())
+    assert !(Device { first: "/data", second: "/data", ..sample() }.ready())
+    assert !(Device { name: "a name that is too long", ..sample() }.ready()) && !(Device { seconds: 1u64, ..sample() }.ready())
+    assert host_ok("192.168.1.20") && !host_ok("192.168.1.300") && !host_ok("192.168.1") && !host_ok("010.0.0.1")
+    assert host_ok("fe80::1") && !host_ok("::zz") && !host_ok("a:b")
+    assert Device {}.problem().is_empty() && !(Device { on: true }.problem().is_empty())
+}
+
+test "Windows drives" {
+    let d = Device { system: WINDOWS, first: "/", second: "D:", ..sample() }
+    assert d.ready()
+    assert !(Device { first: "C:", second: "c:", ..d.clone() }.ready())
+    assert !(Device { first: "C:;echo", ..d.clone() }.ready())
+    assert !(Device { first: "C:", second: "", system: LINUX, ..d.clone() }.ready())
+}
+
+test "the script and the commands are fixed" {
+    let s = script(Device { first: "/mnt/a", second: "/data", ..sample() }, LINUX)
+    assert s.contains("df -Pk '/mnt/a' '/data' ") && s.contains("= Linux ] || exit 1") && !s.contains("\r")
+    assert s.contains("print \"VOL\",$$2") && s.contains("{print \"TIME\",$$1}") && s.ends_with("echo 'PULSE1 end'\n")
+    assert script(sample(), MAC).contains("= Darwin ]")
+    assert command(LINUX)[1u64] == "-s" && command(AUTO)[0u64] == "uname"
+    assert command(WINDOWS)[5u64].len() < 7600u64
+    assert encoded("ab") == "YQBiAA=="
+    assert identify("Linux\n") == LINUX && identify("Darwin") == MAC && identify("") == AUTO && identify("restricted") == AUTO
+    assert is_windows("\r\nMicrosoft Windows [Version 10.0.19045.1000]\r\n") && !is_windows("restricted") && !is_windows("Microsoft Windows [Version 10.0.1]\nextra")
+}
+
+test "a Windows device" {
+    let win = "PULSE1 windows\r\nSYSTEM C:\r\nCPU 30\r\nRAM 41\r\nVOL 2048 1024 1024 50% C:\r\nVOL 2048 1536 512 75% D:\r\nGPU 10\r\nGPU 60\r\nTIME 90000\r\nPULSE1 end\r\n"
+    let d = Device { system: WINDOWS, second: "d:", ..sample() }
+    let (t, _) = decode(win, d, WINDOWS, Last {})
+    assert !t.failed && !t.warn && t.a == "30%" && t.b == "41%" && t.c == "50%"
+    assert t.detail.contains("1d 1h") && t.detail.contains("60%") && t.detail.contains("75%")
+    let (s, _) = decode(win, Device { storage: true, ..d.clone() }, WINDOWS, Last {})
+    assert s.a == "50%" && s.b == "75%" && s.c == "—"
+    for bad in [win.replace("PULSE1 end", ""), win.replace("2048", "-2048"), win.replace("2048", "200"), win.replace("50%", "150%")] { let (x, _) = decode(bad, d, WINDOWS, Last {}); assert x.failed }
+    let (other, _) = decode(win, d, MAC, Last {})
+    assert other.failed
+}
+
+test "rates, reboots and hostile answers" {
+    let raw = "PULSE1 linux\nCPU 17\nRAM 52\nVOL 4096 2048 2048 50% /\nTEMP 41000\nTEMP 43200\nTIME 3600.5\nNET eth0 1000 2000\nPULSE1 end"
+    let d = Device { storage: true, ..sample() }
+    let (a, one) = decode(raw, d, LINUX, Last {})
+    assert !a.failed && !a.warn && a.c == "43 °C" && !a.foot.contains("B/s")
+    let (b, two) = decode(raw.replace("3600", "3610").replace("1000 2000", "11000 22000"), d, LINUX, one)
+    assert b.foot.contains("1.0 KB/s") && b.foot.contains("2.0 KB/s")
+    let (c, _) = decode(raw, d, LINUX, two)
+    assert !c.foot.contains("B/s")
+    let (e, _) = decode(raw, Device { first: "/archive", ..d.clone() }, LINUX, Last {})
+    assert e.warn && e.status == "Online · partial"
+    let (f, _) = decode("PULSE1 linux\nCPU 101\nRAM NaN\nNET {secret} 1 2\nTEMP 999999\nup leaked\nTIME 11\nPULSE1 end", sample(), LINUX, Last {})
+    assert !f.detail.contains("secret") && !f.detail.contains("leaked") && f.a == "—" && f.b == "—"
+    let (g, _) = decode(raw.replace("50%", "96%"), d, LINUX, Last {})
+    assert g.warn && g.status == "Storage ≥ 95%"
+}
+
+test "the NAS of the first version keeps working" {
+    let d = from_nas("me@192.168.1.5", false)
+    assert d.on && d.ready() && d.storage && d.second == "/volume2" && !d.alerts && d.name == "Older NAS"
+    assert from_nas("broken", true).host.is_empty() && from_nas("-x@host", true).host.is_empty()
+}

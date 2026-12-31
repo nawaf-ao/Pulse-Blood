@@ -1,0 +1,34 @@
+Package {
+    name: "pulse"
+    version: "0.9.0-rc.1"
+    entry: "pulse.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "GetSystemTimes", "GlobalMemoryStatusEx", "GetLocalTime", "GetTickCount64"
+            "GetBestInterface", "GetIfEntry2"
+            "GetLogicalDrives", "GetDriveTypeW", "GetDiskFreeSpaceExW"
+            "PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterValue", "PdhCloseQuery", "PdhRemoveCounter"
+            "GetIpAddrTable", "WindowFromPoint", "GetProcessIoCounters", "GetExtendedTcpTable", "GetPerTcpConnectionEStats", "ShellExecuteW", "SendMessageW"
+            "LoadLibraryExW", "GetProcAddress", "@indirect", "GetForegroundWindow", "MonitorFromPoint", "GetMonitorInfoW", "GetCurrentProcessId", "GetExitCodeProcess", "MessageBoxW", "GetStdHandle", "SetStdHandle"
+            "FindWindowW", "SetWindowPos", "GetWindowRect", "GetCursorPos", "GetSystemMetrics"
+            "GetWindowLongPtrW", "SetWindowLongPtrW", "CreateMutexW", "GetLastError", "GetAsyncKeyState", "GetCapture"
+            "IcmpCreateFile", "IcmpSendEcho", "IcmpCloseHandle", "CreateFileW", "DeviceIoControl", "CloseHandle"
+            "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW", "OpenProcess", "GetProcessTimes", "K32GetProcessMemoryInfo"
+            "pulse_tray_proc", "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "PostMessageW", "Shell_NotifyIconW", "CreateIcon", "DestroyIcon"
+            "CreateEventW", "SetEvent", "WaitForSingleObject"
+            "SystemParametersInfoW", "GdiplusStartup", "GdiplusShutdown", "GdipCreateBitmapFromFile", "GdipGetImageWidth", "GdipGetImageHeight", "GdipCreateBitmapFromScan0", "GdipGetImageGraphicsContext"
+            "GdipSetInterpolationMode", "GdipDrawImageRectI", "GdipDeleteGraphics", "GdipDisposeImage", "GdipCreateHBITMAPFromBitmap", "GetDC", "ReleaseDC", "GetDIBits", "DeleteObject"
+            "ConvertInterfaceAliasToLuid", "GetDpiForSystem", "SHQueryUserNotificationState", "GetBestRoute", "PdhExpandWildCardPathW"
+            "CreatePopupMenu", "AppendMenuW", "TrackPopupMenu", "DestroyMenu", "SetForegroundWindow", "SetPropW", "GetPropW", "RemovePropW"
+            "CreateRoundRectRgn", "CombineRgn", "SetWindowRgn"
+            "NCryptCreateProtectionDescriptor", "NCryptCloseProtectionDescriptor", "NCryptProtectSecret", "NCryptUnprotectSecret", "RtlMoveMemory", "LocalFree"
+            "GetOpenFileNameW", "GetSaveFileNameW", "LocalAlloc", "QueryUnbiasedInterruptTime", "ILCreateFromPathW", "ILGetSize", "ILFree", "IsUserAnAdmin", "GetModuleHandleW", "LoadImageW", "SetWindowTextW", "GetWindowTextW"
+        ]
+        // Microsoft's VCRUNTIME140.dll is not part of Windows, so its code goes into the program. The rest of the C runtime is.
+        windows: Link { libs: ["kernel32", "iphlpapi", "pdh", "user32", "shell32", "gdi32", "gdiplus", "ncrypt", "comdlg32", "libvcruntime", "ucrt"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    } }
+}

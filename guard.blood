@@ -1,0 +1,87 @@
+/// Starts the program again after a crash. A crashed program cannot do that itself, so a second, sleeping copy waits for
+/// it to end. Like Nyx Pulse it tries once: a copy that crashes again within ten minutes stays closed.
+namespace pulse.guard
+
+@derive(Copy, Eq, Show) pub enum Next { Nothing, Again, Stop }
+
+/// Blood ends with 101 after an error it cannot go on from; Windows uses the numbers from C0000000 on.
+/// Closing, Task Manager and signing out give other numbers.
+pub fn crashed(code: u32) -> bool { code == 101u32 || (code >= 0xC0000000u32 && code != 0xC000013Au32 && code != 0xC000026Bu32) }
+
+pub fn after(code: u32, restarted: bool, minutes: u64) -> Next {
+    if !crashed(code) { Next.Nothing } else if !restarted || minutes >= 10u64 { Next.Again } else { Next.Stop }
+}
+
+/// The arguments as one line, for starting a program.
+pub fn joined(args: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for a in args { out.push(if a.contains(" ") || a.is_empty() { "\"$a\"" } else { a.clone() }) }
+    std.text.join(out, " ")
+}
+
+/// Starts the sleeping copy for this process.
+pub fn begin(program: str, args: Vec<str>) needs { pulse.win.Win, pulse.win.Work } {
+    let list: Vec<str> = ["--guard", "${pulse.win.Win.own_pid()}"]
+    for a in args { list.push(a.clone()) }
+    let _ = pulse.win.Work.start(0u64, pulse.win.wide("open"), pulse.win.wide(program), pulse.win.wide(joined(list)), 0u64, 0i32)
+}
+
+/// Where Blood's last words go, so that the next start can put them into the error log.
+pub const WORDS: str = "last-error.txt"
+
+/// The sleeping copy: `args` are "--guard", the number of the process to watch, and that process' own arguments.
+pub fn watch(program: str, args: Vec<str>, dir: str) needs { pulse.win.Win, pulse.win.Work, std.sys.Fs } {
+    let pid = pulse.parse.number(args[1u64]) ?? 0u64
+    // SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    let process = pulse.win.Work.open_process(0x101000u32, 0i32, pid.to_u32())
+    if process == 0u64 { return }
+    let start = pulse.win.Win.ticks()
+    let _ = pulse.win.Win.wait(process, 0xFFFFFFFFu32)
+    let code: u32 = 0u32
+    let _ = pulse.win.Win.exit_code(process, mut code)
+    let _ = pulse.win.Work.close(process)
+    let rest: Vec<str> = []
+    for i in 2u64..args.len() { if args[i] != "--restarted" { rest.push(args[i].clone()) } }
+    let next = after(code, args.contains("--restarted"), (pulse.win.Win.ticks() - start) / 60000u64)
+    if next == Next.Nothing { return }
+    if reason(dir).is_empty() { try { std.sys.write_text("$dir\\$WORDS", "blood trap: Windows error $code")? } catch { std.sys.IoError { .. } => {} } }
+    if next == Next.Again {
+        rest.push("--restarted")
+        let _ = pulse.win.Work.start(0u64, pulse.win.wide("open"), pulse.win.wide(program), pulse.win.wide(joined(rest)), 0u64, 1i32)
+        return
+    }
+    let _ = pulse.win.Win.message(0u64, pulse.win.wide("Pulse Blood stopped after repeated errors.\n\nStart it again to see the reason in Settings, Program, Problems."), pulse.win.wide("Pulse Blood"), 0x10030u32)
+}
+
+/// What the last run said when it crashed, without the word in front. Empty after a normal end.
+pub fn reason(dir: str) -> str needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text("$dir\\$WORDS")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.starts_with("blood trap: ") { return l.strip_prefix("blood trap: ") ?? "" }
+        if l.starts_with("blood failure: ") { return l.strip_prefix("blood failure: ") ?? "" }
+    }
+    ""
+}
+
+/// Sends Blood's last words into a file. A program with a console keeps it.
+pub fn listen(dir: str) needs { pulse.win.Win, pulse.win.Work } {
+    if pulse.win.Win.std_handle(-12i32) != 0u64 { return }
+    // Others may read and delete it while it is open.
+    let h = pulse.win.Work.create_file(pulse.win.wide("$dir\\$WORDS"), 0x40000000u32, 7u32, 0u64, 2u32, 0x80u32, 0u64)
+    if h != 0u64 && h != 0xFFFFFFFFFFFFFFFFu64 { let _ = pulse.win.Win.set_std_handle(-12i32, h) }
+}
+
+pub fn forget(dir: str) needs { std.sys.Fs } {
+    try { if std.sys.Fs.exists("$dir\\$WORDS")? { std.sys.Fs.remove("$dir\\$WORDS")? } } catch { std.sys.IoError { .. } => {} }
+}
+
+test "only a crash starts it again, and only once in ten minutes" {
+    for normal in [0u32, 1u32, 0x40010004u32, 0xC000013Au32] { assert after(normal, false, 0u64) == Next.Nothing }
+    assert after(101u32, false, 0u64) == Next.Again && after(0xC0000005u32, false, 0u64) == Next.Again
+    assert after(101u32, true, 3u64) == Next.Stop && after(101u32, true, 10u64) == Next.Again
+}
+
+test "arguments with spaces stay together" {
+    assert joined(["--home", "C:\\my folder", "--demo"]) == "--home \"C:\\my folder\" --demo"
+}

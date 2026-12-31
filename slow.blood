@@ -1,0 +1,142 @@
+/// Results of the slower readers. Workers build these; the window only shows them.
+namespace pulse.slow
+
+/// The last 24 pings in milliseconds; -1 is a missing reply.
+pub struct Quality { samples: Vec<f64> = [], failed: bool = false }
+
+pub const PINGS: u64 = 24u64
+
+pub fn Quality.push(mut q: Quality, ms: f64) {
+    if q.samples.len() >= PINGS { let _ = q.samples.remove(0u64) ?? 0.0 }
+    q.samples.push(ms)
+}
+
+pub fn Quality.last(q: Quality) -> f64 {
+    if q.samples.len() == 0u64 { -1.0 } else { q.samples[q.samples.len() - 1u64] }
+}
+
+/// The average change between neighbouring replies.
+pub fn Quality.jitter(q: Quality) -> f64 {
+    let sum: f64 = 0.0
+    let n: u64 = 0u64
+    for i in 1u64..std.num.max(q.samples.len(), 1u64) {
+        let a = q.samples[i - 1u64]
+        let b = q.samples[i]
+        if a < 0.0 || b < 0.0 { continue }
+        sum += if a > b { a - b } else { b - a }
+        n += 1u64
+    }
+    if n == 0u64 { -1.0 } else { sum / n.to_f64() }
+}
+
+pub fn Quality.loss(q: Quality) -> f64 {
+    if q.samples.len() == 0u64 { return -1.0 }
+    let lost: u64 = 0u64
+    for s in q.samples { if s < 0.0 { lost += 1u64 } }
+    100.0 * lost.to_f64() / q.samples.len().to_f64()
+}
+
+/// A card with three values, a status and a footer: disk health, NAS and AI workloads.
+pub struct Triple {
+    status: str = "Checking…"
+    a: str = "—"
+    b: str = "—"
+    c: str = "—"
+    foot: str = "Collecting the first sample…"
+    detail: str = ""
+    warn: bool = false
+    failed: bool = false
+    at: u64 = 0u64
+}
+
+/// One plan limit. `reset` is in Unix seconds, 0 when unknown.
+@derive(Copy, Eq, Show) pub struct Quota { minutes: u64, used: f64, reset: u64 = 0u64, read: u64 = 0u64 }
+
+pub fn Quota.title(q: Quota) -> str {
+    if q.minutes == 10080u64 { "Weekly" } else if q.minutes % 60u64 == 0u64 { "${q.minutes / 60u64} hours" } else { "${q.minutes} min" }
+}
+
+pub struct Plans {
+    codex: Vec<Quota> = []
+    claude: Vec<Quota> = []
+    codex_at: u64 = 0u64
+    claude_at: u64 = 0u64
+    codex_failed: bool = false
+    claude_failed: bool = false
+}
+
+/// One dial on the plan card. Minutes 0 is a provider that gave no limit at all yet.
+pub struct Dial { claude: bool, minutes: u64, quota: Option<Quota>, cached: bool = false }
+
+/// Every limit of the allowed providers. Claude always has two, ChatGPT as many as the client reports.
+pub fn Plans.dials(p: Plans, codex: bool, claude: bool, now: u64) -> Vec<Dial> {
+    let out: Vec<Dial> = []
+    if codex {
+        for q in p.codex { if q.reset == 0u64 || q.reset > now { out.push(Dial { claude: false, minutes: q.minutes, quota: .Some(q), cached: p.codex_failed || q.read < p.codex_at }) } }
+        if out.is_empty() { out.push(Dial { claude: false, minutes: 0u64, quota: .None }) }
+        for i in 1u64..out.len() { let j = i; while j > 0u64 && out[j].minutes < out[j - 1u64].minutes { out.swap(j, j - 1u64); j -= 1u64 } }
+    }
+    if claude { for minutes in [300u64, 10080u64] { let q = find(p.claude, minutes, now); let old = match q { .Some(k) => k.read < p.claude_at, .None => false }; out.push(Dial { claude: true, minutes: minutes, quota: q, cached: old }) } }
+    out
+}
+
+pub fn find(list: Vec<Quota>, minutes: u64, now: u64) -> Option<Quota> {
+    for q in list { if q.minutes == minutes && (q.reset == 0u64 || q.reset > now) { return .Some(q) } }
+    .None
+}
+
+/// New readings replace old ones, but a window missing from a reply keeps its last value until it resets.
+pub fn merge(old: Vec<Quota>, fresh: Vec<Quota>, now: u64) -> Vec<Quota> {
+    let out: Vec<Quota> = []
+    for q in fresh { out.push(Quota { read: now, ..q }) }
+    for q in old {
+        let missing = find(fresh, q.minutes, now) is .None
+        if missing && q.reset > now { out.push(q) }
+    }
+    out.sort_by { (a: Quota, b: Quota) -> Ordering => a.minutes.cmp(b.minutes) }
+    out
+}
+
+/// "2h 05m" until `reset`.
+pub fn until(reset: u64, now: u64) -> str {
+    if reset <= now { return "" }
+    let m = (reset - now + 59u64) / 60u64
+    if m >= 1440u64 { return "${m / 1440u64}d ${(m % 1440u64) / 60u64}h" }
+    if m >= 60u64 { return "${m / 60u64}h ${m % 60u64}m" }
+    "${m}m"
+}
+
+test "quality matches Nyx Pulse's numbers" {
+    let q = Quality {}
+    assert q.jitter() < 0.0 && q.loss() < 0.0
+    for ms in [10.0f64, 16.0, -1.0, 20.0, 30.0] { q.push(ms) }
+    assert q.jitter() == 8.0
+    assert q.loss() == 20.0
+    for _ in 0u64..24u64 { q.push(-1.0) }
+    assert q.samples.len() == 24u64
+    assert q.loss() == 100.0
+}
+
+test "a missing five-hour window keeps its last reading until it resets" {
+    let old: Vec<Quota> = [Quota { minutes: 300u64, used: 40.0, reset: 2000u64 }, Quota { minutes: 10080u64, used: 10.0, reset: 9000u64 }]
+    let fresh: Vec<Quota> = [Quota { minutes: 10080u64, used: 12.0, reset: 9000u64 }]
+    let now = merge(old, fresh, 1000u64)
+    assert now.len() == 2u64
+    assert now[0u64].used == 40.0
+    assert now[1u64].used == 12.0
+    assert merge(old, fresh, 3000u64).len() == 1u64
+}
+
+test "time left reads naturally" {
+    assert until(3600u64, 0u64) == "1h 0m"
+    assert until(90u64, 0u64) == "2m"
+    assert until(180000u64, 0u64) == "2d 2h"
+    assert until(5u64, 9u64) == ""
+}
+
+test "dials follow the allowed providers" {
+    let p = Plans { codex: [Quota { minutes: 10080u64, used: 5.0, reset: 900u64, read: 50u64 }, Quota { minutes: 300u64, used: 7.0, reset: 900u64, read: 100u64 }], codex_at: 100u64 }
+    let d = p.dials(true, true, 200u64)
+    assert d.len() == 4u64 && d[0u64].minutes == 300u64 && !d[0u64].cached && d[1u64].cached && d[2u64].claude && d[2u64].quota is .None
+    assert p.dials(true, false, 1000u64).len() == 1u64 && p.dials(false, false, 200u64).is_empty() && p.dials(false, true, 200u64).len() == 2u64
+}

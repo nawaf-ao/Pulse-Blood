@@ -1,0 +1,174 @@
+/// The small pop-up beside the pointer: opened by a click on a card or a tray icon, closed by a click elsewhere or Esc.
+namespace pulse.pop
+
+pub const TITLE: str = "Pulse Blood Pop-up"
+pub const W: f32 = 352.0
+
+/// `card` is empty for the system overview. `at` is where the pointer was, in screen pixels.
+@derive(Copy) pub struct Pop { card: Option<pulse.config.Card> = .None, number: u64 = 0u64, at: Option<(i64, i64)> = .None, placed: bool = false, focused: bool = false }
+
+/// The cards that open here. The others keep a window of their own.
+pub fn fits(card: pulse.config.Card) -> bool { card.is_meter() || card is .Network | .Drives | .Top }
+
+pub fn height(card: Option<pulse.config.Card>) -> f32 {
+    match card {
+        .Some(c) => match c { .Cpu | .Memory | .Drives => 490.0, .Network => 454.0, .Top => 440.0, _ => 270.0 }
+        .None => 440.0
+    }
+}
+
+/// Above the pointer and centered on it, but always whole on the screen's free area (left, top, right, bottom).
+pub fn spot(at: (i64, i64), w: i64, h: i64, area: [i64; 4]) -> (i64, i64) {
+    let x = std.num.max(std.num.min(at.0 - w / 2i64, area[2u64] - w - 6i64), area[0u64] + 6i64)
+    let y = std.num.max(std.num.min(at.1 - h - 15i64, area[3u64] - h - 6i64), area[1u64] + 6i64)
+    (x, y)
+}
+
+/// Puts the new window at its place and in front. False while Windows is still making it.
+pub fn put(p: Pop) -> bool needs { pulse.win.Win, pulse.tray.Shell } {
+    let window = pulse.win.Win.find_window(0u64, pulse.win.wide(TITLE))
+    if window == 0u64 { return false }
+    let r: [i32; 4] = [0i32; 4]
+    if pulse.win.Win.window_rect(window, mut r) == 0i32 { return false }
+    let at = p.at ?? (0i64, 0i64)
+    let (x, y) = spot(at, (r[2u64] - r[0u64]).to_i64(), (r[3u64] - r[1u64]).to_i64(), pulse.desktop.area(at.0, at.1))
+    // HWND_TOPMOST, SWP_NOSIZE
+    let _ = pulse.win.Win.set_window_pos(window, -1i64, x.to_i32(), y.to_i32(), 0i32, 0i32, 0x1u32)
+    let _ = pulse.tray.Shell.front(window)
+    true
+}
+
+/// True when the pop-up should close: another window came to the front, Esc, or a press outside of it.
+pub fn left(mut p: Pop) -> bool needs { pulse.win.Win } {
+    let window = pulse.win.Win.find_window(0u64, pulse.win.wide(TITLE))
+    if window == 0u64 || !p.placed { return false }
+    let front = pulse.win.Win.foreground() == window
+    if front { p.focused = true; return pulse.win.Win.key(0x1Bi32) < 0i16 }
+    if p.focused { return true }
+    let (x, y) = pulse.desktop.cursor()
+    let r: [i32; 4] = [0i32; 4]
+    let _ = pulse.win.Win.window_rect(window, mut r)
+    let outside = x < r[0u64].to_i64() || x >= r[2u64].to_i64() || y < r[1u64].to_i64() || y >= r[3u64].to_i64()
+    outside && (pulse.win.Win.key(1i32) < 0i16 || pulse.win.Win.key(2i32) < 0i16)
+}
+
+fn percent(x: f64) -> str { if x < 0.0 { "—" } else { "${pulse.readings.whole(x)}%" } }
+
+/// Name, detail and value on one line with a thin bar below.
+fn bar(mut v: ui.View<pulse.Msg>, key: str, name: str, value: f64, detail: str, ink: ui.Color, l: pulse.cards.Look) {
+    let strong = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
+    let right = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD, align: .Right } })
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0 } })
+    let track = v.style(ui.Style { bg: .Some(l.p.faint()), radius: 2.0 })
+    let level = v.style(ui.Style { bg: .Some(ink), radius: 2.0 })
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        v.row("r", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.text_box("n", name, .Fixed { pt: 62.0 }, .Hug, strong)
+            v.text_box("d", detail, .Fixed { pt: 190.0 }, .Hug, small)
+            v.text_box("v", percent(value), .Fixed { pt: 42.0 }, .Hug, right)
+        }
+        v.stack("b", ui.Box { w: .Fixed { pt: 306.0 }, h: .Fixed { pt: 4.0 } }) { mut v =>
+            v.rect("t", ui.Box { style: track, w: .Fixed { pt: 306.0 }, h: .Fixed { pt: 4.0 } })
+            if value > 0.0 { v.rect("l", ui.Box { style: level, w: .Fixed { pt: std.num.max(3.06 * std.num.min(value, 100.0).to_f32(), 3.0) }, h: .Fixed { pt: 4.0 } }) }
+        }
+    }
+}
+
+fn overview(mut v: ui.View<pulse.Msg>, s: pulse.State, l: pulse.cards.Look) {
+    let text = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 13.0 } })
+    bar(mut v, "cpu", "CPU", s.r.cpu.value, s.r.cpu.detail, l.accent(0u64), l)
+    bar(mut v, "ram", "Memory", s.r.memory.value, s.r.memory.detail, l.accent(1u64), l)
+    bar(mut v, "gpu", "GPU", s.r.gpu.value, s.r.gpu.detail, l.accent(3u64), l)
+    bar(mut v, "vram", "VRAM", s.r.vram.value, s.r.vram.detail, l.accent(4u64), l)
+    v.text("net", "↓ ${pulse.readings.speed(s.r.down.value, s.cfg.bits)}     ↑ ${pulse.readings.speed(s.r.up.value, s.cfg.bits)}     ${s.r.adapter}", text)
+    drives(mut v, s, l)
+}
+
+fn drives(mut v: ui.View<pulse.Msg>, s: pulse.State, l: pulse.cards.Look) {
+    for ix in pulse.cards.drive_order(s.r, s.cfg.pins, false) {
+        let .Some(d) = s.r.drives.get_view(ix) else { continue }
+        bar(mut v, "d$ix", d.letter, d.used_percent(), "${pulse.readings.size(d.free.to_f64())} free of ${pulse.readings.size(d.total.to_f64())}", l.accent(5u64), l)
+    }
+}
+
+/// Every drive with what it does now, the busy ones first when the owner wants that.
+fn activity(mut v: ui.View<pulse.Msg>, s: pulse.State, l: pulse.cards.Look) {
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0 } })
+    for ix in pulse.cards.drive_order(s.r, s.cfg.pins, s.by_activity) {
+        let .Some(d) = s.r.drives.get_view(ix) else { continue }
+        v.col_ix(ix, ui.Box { gap: 3.0 }) { mut v =>
+            bar(mut v, "u", d.letter, d.used_percent(), "${pulse.readings.size(d.free.to_f64())} free of ${pulse.readings.size(d.total.to_f64())}", l.accent(5u64), l)
+            v.text("a", "${pulse.cards.busy_text(d.busy)}   ·   read ${pulse.readings.speed(d.read, false)}   ·   write ${pulse.readings.speed(d.write, false)}", small)
+        }
+    }
+}
+
+fn graph(mut v: ui.View<pulse.Msg>, key: str, r: pulse.readings.Reading, w: f32, top: f64, slot: u64, l: pulse.cards.Look) {
+    let ink = l.accent(slot)
+    v.canvas(key, ui.Size { w: w, h: 55.0 }) { mut c, _ => pulse.art.graph(mut c, r.hist, w, 55.0, top, 0.0, ink, l.p) }
+}
+
+pub fn draw(mut v: ui.View<pulse.Msg>, s: pulse.State, p: Pop) {
+    let l = pulse.cards.Look.of(pulse.config.Config { theme: 8u64, tint: s.cfg.tint, bits: s.cfg.bits })
+    let h = height(p.card)
+    let page = v.style(ui.Style { bg: .Some(pulse.art.hex(0x0B0708u32, 1.0)), border: .Some(pulse.art.hex(0x5A2A31u32, 1.0)), border_w: 1.0, radius: 13.0, clip_children: true, pad: ui.Insets { left: 20.0, top: 12.0, right: 12.0, bottom: 12.0 } })
+    let big = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 18.0, face: ui.FACE_SEMIBOLD } })
+    let head = v.style(ui.Style { color: .Some(l.accent(0u64)), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD }, pad: ui.Insets { top: 6.0 } })
+    let text = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 13.0 } })
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0 } })
+    let card = p.card
+    let net = card == .Some(pulse.config.Card.Network)
+    v.col("page", ui.Box { style: page, w: .Fixed { pt: W }, h: .Fixed { pt: h }, gap: 8.0 }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("title", match card { .Some(c) => pulse.details.title(s.cfg, c), .None => "System overview" }, big)
+            pulse.center.press(mut v, "x", "×", pulse.Msg.ClosePop)
+        }
+        v.scroll("body", ui.Box { w: .Fill, h: .Fill, gap: 7.0 }) { mut v =>
+            match card {
+                .None => overview(mut v, s, l)
+                .Some(c) => {
+                    if c.is_meter() { v.text("now", percent(s.meter(c).value), big) }
+                    if c is .Drives { activity(mut v, s, l) }
+                    let i: u64 = 0u64
+                    for line in pulse.details.lines(s, c) {
+                        let heading = line.starts_with("# ")
+                        v.text_box("l$i", if heading { line.strip_prefix("# ") ?? "" } else { line.replace("          ", "   ").replace("   ·   ", "  ·  ") }, .Fixed { pt: 306.0 }, .Hug, if heading { head } else { text })
+                        i += 1u64
+                    }
+                }
+            }
+        }
+        if card is .Some(c) {
+            if net {
+                v.row("names", ui.Box { gap: 12.0 }) { mut v =>
+                    v.text_box("a", "↓ Download", .Fixed { pt: 147.0 }, .Hug, small)
+                    v.text_box("b", "↑ Upload", .Fixed { pt: 147.0 }, .Hug, small)
+                }
+                v.row("graphs", ui.Box { gap: 12.0 }) { mut v =>
+                    graph(mut v, "down", s.r.down, 147.0, std.num.max(s.r.down.peak() * 1.08, 1024.0), 2u64, l)
+                    graph(mut v, "up", s.r.up, 147.0, std.num.max(s.r.up.peak() * 1.08, 1024.0), 0u64, l)
+                }
+            }
+            else if c.is_meter() { graph(mut v, "graph", s.meter(c), 306.0, 100.0, pulse.cards.slot_of(c), l) }
+        }
+        v.row("go", ui.Box { gap: 6.0 }) { mut v =>
+            match card {
+                .None => { pulse.center.press(mut v, "slow", "Why is my PC slow?", pulse.Msg.Open { card: .Top }); pulse.center.press(mut v, "io", "Drives", pulse.Msg.Pop { card: .Some(.Drives) }) }
+                .Some(c) => {
+                    pulse.center.press(mut v, "more", "More", pulse.Msg.Open { card: c })
+                    if c is .Drives { pulse.center.press(mut v, "sort", if s.by_activity { "Sort by letters" } else { "Sort by activity" }, pulse.Msg.SortDrives) }
+                }
+            }
+            pulse.center.press(mut v, "edit", "Edit cards", pulse.Msg.EditCards)
+        }
+    }
+}
+
+test "the pop-up stays whole on the screen" {
+    let area: [i64; 4] = [0i64, 0i64, 2560i64, 1392i64]
+    assert spot((1000i64, 900i64), 352i64, 490i64, area) == (824i64, 395i64)
+    // Beside the clock and at the top left corner.
+    assert spot((2500i64, 1420i64), 352i64, 440i64, area) == (2202i64, 946i64)
+    assert spot((5i64, 5i64), 352i64, 440i64, area) == (6i64, 6i64)
+    assert spot((-1900i64, 700i64), 352i64, 440i64, [-1920i64, 0i64, 0i64, 1040i64]) == (-1914i64, 245i64)
+}

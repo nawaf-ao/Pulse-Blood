@@ -1,0 +1,381 @@
+/// Work that takes longer than a frame. The window puts jobs in a queue, six workers run them,
+/// and the results come back on the next beat. Replies of other programs are never saved or logged.
+namespace pulse.jobs
+
+pub const KINDS: u64 = 15u64
+const SECOND: u64 = 1000000000u64
+
+pub enum Job {
+    Ping
+    Health { known: Vec<pulse.native.Disk>, listed: u64, now: u64 }
+    Ai
+    /// `system` is what an earlier check found out. `turn` tells answers to an older setup from the current one.
+    Remote { slot: u64, device: pulse.remote.Device, last: pulse.remote.Last, system: u64, turn: u64 }
+    Codex
+    Claude { now: pulse.cards.Now }
+    Address
+    Weather { place: pulse.parse.Place, now: u64 }
+    Top { last: Vec<pulse.native.Spent>, at: u64, by: u64 }
+    Wall { known: str }
+    Sensors
+    Compute
+    /// The rest runs only when the owner asks.
+    Test { what: u64, device: pulse.remote.Device, place: pulse.parse.Place, now: pulse.cards.Now, enable: bool }
+    Pick { what: Picking, list: pulse.release.List }
+    Search { text: str }
+    Compare
+    Links
+    /// Starts one of Windows' own programs: Resource Monitor, or Notepad with a file.
+    Show { program: str, args: str }
+    Startup { change: Option<bool>, program: str }
+}
+
+/// What a file window is for.
+@derive(Copy, Eq, Show) pub enum Picking { List, Package, OpenLayout, SaveLayout }
+
+/// The numbers of the connections in the settings window. 0 to 3 are the devices.
+pub const T_AI: u64 = 4u64
+pub const T_CODEX: u64 = 5u64
+pub const T_CLAUDE: u64 = 6u64
+pub const T_WEATHER: u64 = 7u64
+pub const T_ADDRESS: u64 = 8u64
+
+pub enum Done {
+    Ping { ms: f64 }
+    Health { card: pulse.slow.Triple, known: Vec<pulse.native.Disk>, listed: u64 }
+    Ai { card: pulse.slow.Triple }
+    Remote { slot: u64, card: pulse.slow.Triple, last: pulse.remote.Last, system: u64, turn: u64 }
+    Codex { limits: Option<Vec<pulse.slow.Quota>> }
+    /// `spent` means the client used a model turn, so it must not be asked again by itself.
+    Claude { limits: Option<Vec<pulse.slow.Quota>>, spent: bool }
+    Address { text: str }
+    Weather { reading: Option<pulse.parse.Weather>, place: pulse.parse.Place }
+    Top { rows: Vec<str>, cpu: Vec<str>, memory: Vec<str>, last: Vec<pulse.native.Spent>, at: u64 }
+    /// `key` tells one version of the desktop picture from another. No picture means nothing changed.
+    Wall { wall: Option<pulse.wall.Wall>, key: str }
+    Sensors { card: pulse.parse.Sensors }
+    Compute { rows: Vec<str> }
+    Search { places: Vec<pulse.parse.Place> }
+    Compare { lines: Vec<str> }
+    Links { lines: Vec<str> }
+    Shown
+    Startup { on: bool }
+    Tested { what: u64, ok: bool, text: str, enable: bool, spent: bool }
+    /// An empty path means the owner closed the window.
+    Picked { what: Picking, path: str, list: Option<pulse.release.List>, text: str }
+}
+
+/// Full paths, read once at the start, so no program is ever looked up in the current folder.
+pub struct Paths { system: str = "", home: str = "", codex: str = "" }
+
+pub fn paths() -> Paths needs { std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let base = "${std.sys.Env.var("APPDATA") ?? ""}\\npm\\node_modules\\@openai"
+    let p = Paths { system: "$root\\System32", home: std.sys.Env.var("USERPROFILE") ?? "" }
+    for sub in ["codex\\node_modules\\@openai\\codex-win32-x64", "codex-win32-x64", "codex"] {
+        let exe = "$base\\$sub\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe"
+        if p.codex.is_empty() && (std.sys.Fs.exists(exe) ?? false) { p.codex = exe }
+    }
+    p
+}
+
+/// The whole output of a finished program, or `None` after a failure or the time limit.
+fn output(program: str, args: [str], cwd: str, seconds: u64) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = cwd.clone()
+    std.sys.timeout(mut cmd, seconds * SECOND)
+    let done = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return .None }
+    let ok = done.status is .Code { code: 0u8 }
+    if ok && done.stdout.len() < 262144u64 { .Some(done.stdout) } else { .None }
+}
+
+/// A small HTTPS reply through Windows' own curl. Redirects are not followed.
+fn fetch(p: Paths, url: str) -> str needs { std.sys.Process } {
+    output("${p.system}\\curl.exe", ["-q", "-sS", "--fail", "--proto", "=https", "--max-time", "8", "--max-filesize", "131072", url.clone()], p.system, 10u64) ?? ""
+}
+
+/// All of one device check has to fit into this, whatever the device does.
+const PATIENCE: u64 = 13500u64
+
+/// One command on a device through Windows' own SSH client: its exit code (-1 without one) and at most 16 KB of its answer.
+fn ssh(p: Paths, d: pulse.remote.Device, words: Vec<str>, input: str, timer: std.time.Timer) -> (i64, str) needs { std.sys.Process, std.sys.Clock } {
+    let used = timer.elapsed_ms()
+    if used >= PATIENCE { return (-1i64, "") }
+    let cmd = std.sys.command("${p.system}\\OpenSSH\\ssh.exe")
+    for o in pulse.remote.OPTIONS { std.sys.arg(mut cmd, o) }
+    for o in ["${d.port}", "-l", d.user.clone(), "--", d.host.clone()] { std.sys.arg(mut cmd, o) }
+    for w in words { std.sys.arg(mut cmd, w) }
+    cmd.cwd = p.system.clone()
+    std.sys.timeout(mut cmd, (PATIENCE - used) * 1000000u64)
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }
+    let code: i64 = -1i64
+    let kept: Vec<u8> = []
+    try {
+        let child = std.sys.spawn_io(cmd, how)?
+        if !input.is_empty() { try { child.write_all(input.clone().into_bytes().view_of())? } catch { std.sys.IoError { .. } => {} } }
+        child.close_stdin()
+        while timer.elapsed_ms() < PATIENCE && kept.len() <= 16384u64 {
+            let chunk = std.bytes.Bytes.new()
+            let n = try { child.read_stdout_within(mut chunk, 500000000u64)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { 0u64 } }
+            if n == 0u64 { break }
+            for b in chunk.view_of() { kept.push(b) }
+        }
+        let end = try { child.wait_within(1500000000u64)? } catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }
+        if end is .Some(e) && e is .Code { code: c } { code = c.to_i64() }
+        child.abort()
+    } catch { std.sys.IoError { .. } => {} }
+    (code, std.text.from_utf8_lossy(kept))
+}
+
+/// Finds out the system if the owner left it to Pulse, then asks for all readings in one go.
+fn remote(p: Paths, d: pulse.remote.Device, last: pulse.remote.Last, known: u64) -> (pulse.slow.Triple, pulse.remote.Last, u64) needs { std.sys.Process, std.sys.Clock } {
+    let none = pulse.remote.Last {}
+    if !d.ready() { return (pulse.remote.failure("Check the SSH settings."), none, 0u64) }
+    let timer = std.time.Timer.start()
+    let away = "No answer over SSH. Check that the device is on, that its host key is trusted by Windows OpenSSH and that it accepts your default key."
+    let system = if d.system != pulse.remote.AUTO { d.system } else { known }
+    if system == pulse.remote.AUTO {
+        let (code, text) = ssh(p, d, pulse.remote.command(pulse.remote.AUTO), "", timer)
+        if code == 255i64 || code < 0i64 { return (pulse.remote.failure(away), none, 0u64) }
+        if code == 0i64 { system = pulse.remote.identify(text) }
+        if system == pulse.remote.AUTO {
+            let (again, name) = ssh(p, d, pulse.remote.command(4u64), "", timer)
+            if again == 0i64 && pulse.remote.is_windows(name) { system = pulse.remote.WINDOWS }
+        }
+        if system == pulse.remote.AUTO { return (pulse.remote.failure("The operating system was not recognized. Choose it in the device's settings."), none, 0u64) }
+    }
+    let (code, text) = ssh(p, d, pulse.remote.command(system), if system == pulse.remote.WINDOWS { "" } else { pulse.remote.script(d, system) }, timer)
+    if code == 255i64 || code < 0i64 { return (pulse.remote.failure(away), none, 0u64) }
+    if code != 0i64 { return (pulse.remote.failure("The device answered but gave no readings. Check the operating system chosen for it."), none, 0u64) }
+    let (card, next) = pulse.remote.decode(text, d, system, last)
+    (card, next, system)
+}
+
+/// The limits, and whether the client used a model turn to answer.
+fn claude(p: Paths, now: pulse.cards.Now) -> (Option<Vec<pulse.slow.Quota>>, bool) needs { std.sys.Process } {
+    let .Some(reply) = output("${p.home}\\.local\\bin\\claude.exe", ["--safe-mode", "--strict-mcp-config", "--tools", "", "--no-session-persistence", "--output-format", "json", "-p", "/usage"], p.system, 22u64) else { return (.None, false) }
+    (pulse.parse.claude(reply, now), pulse.parse.claude_spent(reply))
+}
+
+fn models(p: Paths) -> Option<pulse.slow.Triple> needs { std.sys.Process } {
+    let reply = output("${p.system}\\curl.exe", ["-q", "-sS", "--fail", "--noproxy", "*", "--max-time", "2", "--max-filesize", "65536", "http://127.0.0.1:11434/api/ps"], p.system, 4u64) ?? ""
+    pulse.parse.models(reply)
+}
+
+/// One request for the Test buttons of the settings window. It changes no setting by itself.
+fn probe(p: Paths, what: u64, d: pulse.remote.Device, move place: pulse.parse.Place, now: pulse.cards.Now, enable: bool) -> Done needs { std.sys.Process, std.sys.Clock } {
+    let ok = false
+    let spent = false
+    let text = ""
+    match what {
+        4u64 => match models(p) { .Some(t) => { ok = true; text = "Ollama answered: ${t.a} loaded." }, .None => text = "Ollama did not answer on this PC." }
+        5u64 => match codex(p) { .Some(list) => { ok = list.len() > 0u64; text = if ok { "Read ${list.len()} plan limit${if list.len() == 1u64 { "" } else { "s" }}." } else { "Codex answered without any limits." } }, .None => text = "No answer. Install the Codex client with npm and sign in to it first." }
+        6u64 => {
+            let (list, turn) = claude(p, now)
+            spent = turn
+            if turn { text = "This client used a model turn to answer, so Pulse will not ask it by itself." }
+            else { match move list { .Some(q) => { ok = q.len() > 0u64; text = if ok { "Read ${q.len()} plan limit${if q.len() == 1u64 { "" } else { "s" }} without a model turn." } else { "Claude Code answered without any limits." } }, .None => text = "No usable answer. Install Claude Code, sign in and check that it supports /usage." } }
+        }
+        7u64 => match weather(p, move place, now.unix) { .Weather { reading, .. } => match reading { .Some(w) => { ok = true; text = "${w.place}: ${pulse.readings.signed(w.temp)}°, ${pulse.parse.condition(w.code, w.night)}." }, .None => text = "The weather service did not answer." }, _ => {} }
+        8u64 => { let at = pulse.parse.address(fetch(p, "https://api64.ipify.org")); ok = !at.is_empty(); text = if ok { "Your address is $at." } else { "ipify did not answer." } }
+        _ => {
+            let (card, _, _) = remote(p, d, pulse.remote.Last {}, 0u64)
+            ok = !card.failed
+            text = if ok { "${card.status}. ${card.detail.split("\n")[1u64]}" } else { card.detail.clone() }
+        }
+    }
+    Done.Tested { what: what, ok: ok, text: text, enable: enable, spent: spent }
+}
+
+/// The file window runs on a worker, so the board keeps moving behind it.
+fn pick(what: Picking, list: pulse.release.List) -> Done needs { pulse.win.Work, std.sys.Fs } {
+    let path = match what {
+        .List => pulse.win.choose_file("Pulse Blood - choose SHA256SUMS", "Checksum list|SHA256SUMS*|All files|*.*", "", false)
+        .Package => pulse.win.choose_file("Pulse Blood - choose the downloaded file", "Pulse Blood ${list.version}|PulseBlood-*|All files|*.*", "", false)
+        .OpenLayout => pulse.win.choose_file("Pulse Blood - open a layout", "Layouts|*.json", "", false)
+        .SaveLayout => pulse.win.choose_file("Pulse Blood - save the layout", "Layouts|*.json", "pulse-blood-layout.json", true)
+    }
+    if path.is_empty() { return Done.Picked { what: what, path: "", list: .None, text: "" } }
+    match what {
+        .List => { let found = pulse.release.open(path); let text = match found { .Some(l) => pulse.release.verdict(l), .None => "This is not a Pulse Blood checksum list." }; Done.Picked { what: what, path: path, list: found, text: text } }
+        .Package => Done.Picked { what: what, path: path, list: .None, text: pulse.release.matches(list, path) }
+        _ => Done.Picked { what: what, path: path, list: .None, text: "" }
+    }
+}
+
+/// A short conversation with the signed-in Codex client: hello, then one read-only question.
+fn codex(p: Paths) -> Option<Vec<pulse.slow.Quota>> needs { std.sys.Process, std.sys.Clock } {
+    if p.codex.is_empty() { return .None }
+    let cmd = std.sys.command(p.codex)
+    std.sys.arg(mut cmd, "app-server")
+    std.sys.arg(mut cmd, "--stdio")
+    cmd.cwd = p.home.clone()
+    std.sys.timeout(mut cmd, 12u64 * SECOND)
+    let how = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: false }
+    try {
+        let child = std.sys.spawn_io(cmd, how)?
+        let answer = talk(mut child)
+        child.abort()
+        answer
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+fn say(mut child: std.sys.IoChild, line: str) -> bool {
+    try { child.write_all("$line\n".into_bytes().view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn talk(mut child: std.sys.IoChild) -> Option<Vec<pulse.slow.Quota>> needs { std.sys.Clock } {
+    let timer = std.time.Timer.start()
+    if !say(mut child, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"nyx_pulse\",\"version\":\"1.0\"}}}") { return .None }
+    let greeted = false
+    let kept: Vec<u8> = []
+    while timer.elapsed_ms() < 9000u64 && kept.len() < 262144u64 {
+        let chunk = std.bytes.Bytes.new()
+        let n = try { child.read_stdout_within(mut chunk, 500000000u64)? } catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { return .None } }
+        if n == 0u64 { return .None }
+        for b in chunk.view_of() { kept.push(b) }
+        while true {
+            let end: u64 = 0u64
+            while end < kept.len() && kept[end] != 10u8 { end += 1u64 }
+            if end >= kept.len() { break }
+            let line = std.text.from_utf8_lossy(kept.slice(0u64, end))
+            let rest: Vec<u8> = []
+            for i in (end + 1u64)..kept.len() { rest.push(kept[i]) }
+            kept = rest
+            if !greeted {
+                match pulse.parse.codex_reply(line, 1i64) {
+                    .None => continue
+                    .Some(ok) => {
+                        if !ok { return .None }
+                        greeted = true
+                        if !say(mut child, "{\"method\":\"initialized\",\"params\":{}}") { return .None }
+                        if !say(mut child, "{\"id\":2,\"method\":\"account/rateLimits/read\",\"params\":{}}") { return .None }
+                    }
+                }
+            } else {
+                match pulse.parse.codex_reply(line, 2i64) {
+                    .None => continue
+                    .Some(ok) => return if ok { .Some(pulse.parse.codex(line)) } else { .None }
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn health(p: Paths, move known: Vec<pulse.native.Disk>, listed: u64, now: u64) -> Done needs { std.sys.Process, pulse.win.Work } {
+    let list = move known
+    let at = listed
+    // Asking Windows for the list takes about two seconds of CPU time, so it is kept for ten minutes.
+    if list.len() == 0u64 || now >= listed + 600u64 {
+        let text = output("${p.system}\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-PhysicalDisk | ForEach-Object { '{0}|{1}|{2}|{3}' -f $$_.DeviceId,$$_.HealthStatus,$$_.MediaType,$$_.BusType }"], p.system, 20u64) ?? ""
+        let fresh = pulse.native.disks(text)
+        if fresh.len() > 0u64 { list = fresh; at = now }
+    }
+    for i in 0u64..list.len() { pulse.native.probe(mut list[i]) }
+    let card = pulse.native.health(list)
+    Done.Health { card: card, known: list, listed: at }
+}
+
+/// Two decimals are about a kilometer: enough for the weather, not enough for a street.
+fn number_text(x: f64) -> str {
+    let n = (if x < 0.0 { -x } else { x }) * 100.0
+    let i = (n + 0.5).to_u64()
+    let frac = "${100u64 + i % 100u64}".strip_prefix("1") ?? "00"
+    "${if x < 0.0 { "-" } else { "" }}${i / 100u64}.$frac"
+}
+
+fn weather(p: Paths, move place: pulse.parse.Place, now: u64) -> Done needs { std.sys.Process } {
+    let at = move place
+    if at.name.is_empty() {
+        let .Some(found) = pulse.parse.place(fetch(p, "https://ipwho.is/?fields=success,city,country_code,latitude,longitude")) else { return Done.Weather { reading: .None, place: at } }
+        at = found
+    }
+    let reply = fetch(p, "https://api.open-meteo.com/v1/forecast?latitude=${number_text(at.lat)}&longitude=${number_text(at.lon)}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m&hourly=temperature_2m,weather_code,is_day,precipitation_probability&daily=temperature_2m_min,temperature_2m_max,weather_code,precipitation_probability_max&timezone=auto&forecast_days=5&temperature_unit=celsius&wind_speed_unit=kmh&timeformat=unixtime")
+    Done.Weather { reading: pulse.parse.weather(reply, at.name, now), place: at }
+}
+
+const SENSOR_REPORT: str = r#"$c=[Globalization.CultureInfo]::InvariantCulture; foreach($n in 'LibreHardwareMonitor','OpenHardwareMonitor'){ try { $s=@(Get-CimInstance -Namespace "root/$n" -ClassName Sensor -ErrorAction Stop); if($s.Count -eq 0){continue}; "SRC|$n"; $s | Where-Object { $_.SensorType -in 'Temperature','Power','Fan' } | ForEach-Object { [string]::Format($c,'{0}|{1}|{2}|{3}',$_.SensorType,$_.Name,$_.Identifier,$_.Value) }; break } catch {} }"#
+
+fn wallpaper(known: str) -> Done needs { pulse.wall.Picture, std.sys.Fs } {
+    let file = pulse.wall.path()
+    if file.is_empty() { return Done.Wall { wall: if known == "none" { .None } else { .Some(pulse.wall.Wall {}) }, key: "none" } }
+    let key = try { let at = std.sys.Fs.stat(file)?; "$file|${at.len}|${at.modified.ns}" } catch { std.sys.IoError { .. } => file.clone() }
+    if key == known { return Done.Wall { wall: .None, key: key } }
+    Done.Wall { wall: .Some(pulse.wall.load(file)), key: key }
+}
+
+fn compare() -> Done needs { pulse.win.Work } {
+    let at = pulse.native.router()
+    let near: Vec<f64> = []
+    let far: Vec<f64> = []
+    for _ in 0u64..5u64 {
+        if at != 0u32 { near.push(pulse.native.echo(at)) }
+        far.push(pulse.native.ping())
+    }
+    let lines: Vec<str> = []
+    if at == 0u32 { lines.push("No router was found.") } else { lines.push(pulse.native.series("Your router (${pulse.native.dotted(at)})", near)) }
+    lines.push(pulse.native.series("Internet (1.1.1.1)", far))
+    let bad_near: u64 = 0u64
+    let bad_far: u64 = 0u64
+    for t in near { if t < 0.0 || t > 30.0 { bad_near += 1u64 } }
+    for t in far { if t < 0.0 || t > 150.0 { bad_far += 1u64 } }
+    lines.push(if bad_near > 1u64 { "The delay starts at home: check the cable, the Wi-Fi signal or the router." } else if bad_far > 1u64 { "Your home network answers well, so the delay is beyond the router." } else { "Both answer well." })
+    Done.Compare { lines: lines }
+}
+
+const RUN_KEY: str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+
+/// Reads or changes this program's own entry in the owner's startup list. Off unless the owner turns it on.
+fn startup(p: Paths, change: Option<bool>, program: str) -> Done needs { std.sys.Process } {
+    let reg = "${p.system}\\reg.exe"
+    if change is .Some(on) {
+        if on && !program.is_empty() { let _ = output(reg, ["add", RUN_KEY, "/v", "PulseBlood", "/t", "REG_SZ", "/d", "\"$program\"", "/f"], p.system, 8u64) }
+        else { let _ = output(reg, ["delete", RUN_KEY, "/v", "PulseBlood", "/f"], p.system, 8u64) }
+    }
+    let now = output(reg, ["query", RUN_KEY, "/v", "PulseBlood"], p.system, 8u64) ?? ""
+    Done.Startup { on: !program.is_empty() && pulse.parse.lower(now).contains(pulse.parse.lower(program)) }
+}
+
+pub fn run(p: Paths, move job: Job) -> Done needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, pulse.win.Work, pulse.wall.Picture } {
+    match move job {
+        .Ping => Done.Ping { ms: pulse.native.ping() }
+        .Health { known, listed, now } => health(p, move known, listed, now)
+        .Ai => Done.Ai { card: models(p) ?? pulse.slow.Triple { status: "Ollama unavailable", foot: "Ollama does not answer on this PC", detail: "The local model server is unavailable. The graphics card is still watched." } }
+        .Remote { slot, device, last, system, turn } => { let (card, next, found) = remote(p, device, last, system); Done.Remote { slot: slot, card: card, last: next, system: found, turn: turn } }
+        .Test { what, device, place, now, enable } => probe(p, what, device, move place, now, enable)
+        .Pick { what, list } => pick(what, list)
+        .Codex => Done.Codex { limits: codex(p) }
+        .Claude { now } => { let (limits, spent) = claude(p, now); Done.Claude { limits: limits, spent: spent } }
+        .Address => Done.Address { text: pulse.parse.address(fetch(p, "https://api64.ipify.org")) }
+        .Weather { place, now } => weather(p, move place, now)
+        .Wall { known } => wallpaper(known)
+        .Sensors => Done.Sensors { card: pulse.parse.sensors(output("${p.system}\\WindowsPowerShell\\v1.0\\powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", SENSOR_REPORT], p.system, 15u64) ?? "") }
+        .Compute => Done.Compute { rows: pulse.native.compute() }
+        .Search { text } => Done.Search { places: pulse.parse.places(fetch(p, "https://geocoding-api.open-meteo.com/v1/search?name=${pulse.parse.escaped(text)}&count=5&language=en&format=json")) }
+        .Compare => compare()
+        .Links => Done.Links { lines: pulse.links.report() }
+        .Show { program, args } => { let _ = pulse.win.Work.start(0u64, pulse.win.wide("open"), pulse.win.wide("${p.system}\\$program"), pulse.win.wide(args), 0u64, 1i32); Done.Shown }
+        .Startup { change, program } => startup(p, change, program)
+        .Top { last, at, by } => {
+            let now = std.sys.Clock.now()
+            let (used, next) = pulse.native.programs(last, if at == 0u64 { 0u64 } else { now - at }, std.tasks.Tasks.width(), by == pulse.native.BY_GPU)
+            Done.Top { rows: pulse.native.ranked(used, by), cpu: pulse.native.ranked(used, pulse.native.BY_CPU), memory: pulse.native.ranked(used, pulse.native.BY_MEMORY), last: next, at: now }
+        }
+    }
+}
+
+/// One worker: takes jobs until the queue closes.
+pub fn worker(p: Paths, todo: std.sync.Channel<Job>, done: std.sync.Channel<Done>) needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.tasks.Tasks, pulse.win.Work, pulse.wall.Picture } {
+    while true {
+        let job = try { todo.recv()? } catch { std.sync.ChannelClosed => return }
+        let _ = done.send(run(p, move job))
+    }
+}
+
+test "coordinates keep four decimals" {
+    assert number_text(38.7223) == "38.72"
+    assert number_text(-0.5) == "-0.50"
+    assert number_text(46.0) == "46.00"
+}

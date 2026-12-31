@@ -1,0 +1,454 @@
+/// The icon beside the clock, and Windows notifications. Blood has no tray support of its own,
+/// so this makes a hidden window whose handler is a Blood function that Windows calls.
+namespace pulse.tray
+
+extern service Shell {
+    @c_symbol("pulse_tray_proc")
+    fn handler() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: i64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW"
+    fn destroy(window: u64) -> i32 = "DestroyWindow"
+    fn set_handler(window: u64, index: i32, handler: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>) -> i64 = "SetWindowLongPtrW"
+    fn default_handler(window: u64, msg: u32, w: u64, l: i64) -> i64 = "DefWindowProcW"
+    fn find(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn post(window: u64, msg: u32, w: u64, l: i64) -> i32 = "PostMessageW"
+    fn notify(what: u32, @ptr mut data: [u32]) -> i32 = "Shell_NotifyIconW"
+    fn make_icon(instance: u64, w: i32, h: i32, planes: u8, bits: u8, @ptr mask: [u8], @ptr color: [u8]) -> u64 = "CreateIcon"
+    fn free_icon(icon: u64) -> i32 = "DestroyIcon"
+    fn module(zero: u64) -> u64 = "GetModuleHandleW"
+    fn load_icon(module: u64, name: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW"
+    fn menu() -> u64 = "CreatePopupMenu"
+    fn add(menu: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW"
+    fn pick(menu: u64, flags: u32, x: i32, y: i32, zero: i32, window: u64, rect: u64) -> i32 = "TrackPopupMenu"
+    fn free_menu(menu: u64) -> i32 = "DestroyMenu"
+    fn front(window: u64) -> i32 = "SetForegroundWindow"
+    fn send(window: u64, msg: u32, w: u64, l: i64) -> i64 = "SendMessageW"
+    fn send_info(window: u64, msg: u32, w: u64, @ptr mut info: [u64]) -> i64 = "SendMessageW"
+    fn put_note(window: u64, @ptr name: [u16], value: u64) -> i32 = "SetPropW"
+    fn note(window: u64, @ptr name: [u16]) -> u64 = "GetPropW"
+    fn drop_note(window: u64, @ptr name: [u16]) -> u64 = "RemovePropW"
+    fn cursor(@ptr mut p: [i32]) -> i32 = "GetCursorPos"
+    fn set_text(window: u64, @ptr text: [u16]) -> i32 = "SetWindowTextW"
+    fn text(window: u64, @ptr mut text: [u16], room: i32) -> i32 = "GetWindowTextW"
+}
+
+const CALLBACK: u32 = 0x8001u32
+
+/// What the menu can ask for. The number travels as a property of the hidden window.
+pub const SETTINGS: u64 = 1u64
+pub const THROUGH: u64 = 2u64
+pub const LOCK: u64 = 3u64
+pub const TOPMOST: u64 = 4u64
+pub const SNOOZE: u64 = 5u64
+pub const FREE: u64 = 6u64
+pub const SLOW: u64 = 7u64
+pub const QUIT: u64 = 8u64
+pub const PLANS: u64 = 9u64
+pub const BOARD: u64 = 10u64
+pub const CARD: u64 = 11u64
+pub const HIDE: u64 = 12u64
+pub const CONNECT: u64 = 13u64
+pub const RELEASE: u64 = 14u64
+pub const MATCH: u64 = 15u64
+pub const OVERVIEW: u64 = 16u64
+pub const DRIVES: u64 = 17u64
+pub const UNITS: u64 = 18
+pub const NEXT: u64 = 19
+pub const THEME: u64 = 100u64
+pub const LAYOUT: u64 = 200u64
+pub const PROFILE: u64 = 300u64
+pub const DESIGN: u64 = 400u64
+/// The details of one tray icon: this number plus its place in `METERS`.
+pub const METER: u64 = 500u64
+
+/// The switches the menu shows with a check mark, packed into one number.
+@derive(Copy, Eq) pub struct Marks { through: bool = false, locked: bool = false, topmost: bool = false, snoozed: bool = false, free: bool = false, board: bool = true, theme: u64 = 0u64, layout: u64 = 0u64, profile: u64 = 0u64, card: Option<u64> = .None, design: u64 = 0u64, one: bool = false, bits: bool = false }
+
+fn bit(on: bool, n: u64) -> u64 { if on { 1u64 << n } else { 0u64 } }
+
+pub fn Marks.pack(m: Marks) -> u64 {
+    bit(m.through, 0u64) | bit(m.locked, 1u64) | bit(m.topmost, 2u64) | bit(m.snoozed, 3u64) | bit(m.free, 4u64) | bit(m.board, 5u64) | bit(m.one, 6u64) | bit(m.bits, 7u64) | (m.theme << 8u64) | (m.layout << 12u64) | (m.profile << 16u64)
+        | ((match m.card { .Some(c) => c + 1u64, .None => 0u64 }) << 20u64) | (m.design << 28u64) | (1u64 << 40u64)
+}
+
+pub fn unpack(n: u64) -> Marks {
+    let card = (n >> 20u64) & 255u64
+    Marks {
+        through: n & 1u64 != 0u64, locked: n & 2u64 != 0u64, topmost: n & 4u64 != 0u64, snoozed: n & 8u64 != 0u64, free: n & 16u64 != 0u64, board: n & 32u64 != 0u64, one: n & 64u64 != 0u64, bits: n & 128u64 != 0u64
+        theme: (n >> 8u64) & 15u64, layout: (n >> 12u64) & 15u64, profile: (n >> 16u64) & 15u64, card: if card == 0u64 { .None } else { .Some(card - 1u64) }, design: (n >> 28u64) & 15u64
+    }
+}
+
+fn line(menu: u64, id: u64, text: str, marked: bool) needs { Shell } { let _ = Shell.add(menu, if marked { 8u32 } else { 0u32 }, id, pulse.win.wide(text)) }
+fn rule(menu: u64) needs { Shell } { let _ = Shell.add(menu, 0x800u32, 0u64, pulse.win.wide("")) }
+fn group(menu: u64, sub: u64, text: str) needs { Shell } { let _ = Shell.add(menu, 0x10u32, sub, pulse.win.wide(text)) }
+
+/// Shows the menu at the pointer and returns the chosen number, 0 for none.
+fn ask(window: u64, m: Marks) -> u64 needs { Shell } {
+    let menu = Shell.menu()
+    if menu == 0u64 { return 0u64 }
+    if m.card is .Some(c) {
+        let card = pulse.config.Card.at(c)
+        // A device's own name travels as the hidden window's title.
+        let given: [u16; 64] = [0u16; 64]
+        let _ = Shell.text(window, mut given, 64i32)
+        let name = pulse.win.narrow(given.to_vec())
+        if name.is_empty() { name = card.label() }
+        name = name.replace("&", "&&")
+        line(menu, CARD, "$name settings…", false)
+        if card.is_meter() {
+            let sub = Shell.menu()
+            for i in 0u64..6u64 { line(sub, DESIGN + i, pulse.art.Design.at(i).label(), m.design == i) }
+            group(menu, sub, "$name design")
+        }
+        line(menu, HIDE, "Hide $name", false)
+        rule(menu)
+    }
+    line(menu, SETTINGS, "Settings…", false)
+    line(menu, CONNECT, "Connections…", false)
+    line(menu, OVERVIEW, "System overview", false)
+    line(menu, DRIVES, "Drive activity", false)
+    line(menu, NEXT, "Next drives", false)
+    line(menu, UNITS, "Network speeds in bits", m.bits)
+    line(menu, SLOW, "Why is my PC slow?", false)
+    line(menu, PLANS, "Check plan limits now", false)
+    line(menu, RELEASE, "Check a downloaded release…", false)
+    rule(menu)
+    let themes = Shell.menu()
+    for i in 0u64..pulse.art.THEMES { line(themes, THEME + i, pulse.art.Theme.at(i).label(), m.theme == i) }
+    group(menu, themes, "Theme for all cards")
+    line(menu, MATCH, "Match all cards to the board's theme", false)
+    let layouts = Shell.menu()
+    for i in 0u64..4u64 { line(layouts, LAYOUT + i, LAYOUTS[i], m.layout == i) }
+    group(menu, layouts, "Layout")
+    let profiles = Shell.menu()
+    for i in 0u64..pulse.config.PROFILES.len() { line(profiles, PROFILE + i, pulse.config.PROFILES[i], m.profile == i) }
+    group(menu, profiles, "Profile")
+    rule(menu)
+    line(menu, BOARD, "Show the cards", m.board)
+    line(menu, FREE, "Move cards independently", m.free)
+    line(menu, LOCK, "Lock the position", m.locked)
+    line(menu, THROUGH, "Let clicks pass through", m.through)
+    line(menu, TOPMOST, "Keep above other windows", m.topmost)
+    line(menu, SNOOZE, "Snooze alerts for one hour", m.snoozed)
+    rule(menu)
+    line(menu, QUIT, "Close Pulse Blood", false)
+    let p: [i32; 2] = [0i32; 2]
+    let _ = Shell.cursor(mut p)
+    let _ = Shell.front(window)
+    // TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON
+    let n = Shell.pick(menu, 0x182u32, p[0u64], p[1u64], 0i32, window, 0u64)
+    let _ = Shell.free_menu(menu)
+    if n > 0i32 { n.to_u64() } else { 0u64 }
+}
+
+pub const LAYOUTS: [str; 4] = ["Classic", "Bento", "Dock", "Focus"]
+
+/// A left click on the drop opens the settings, or the overview when it is the only icon. On a meter it opens that
+/// meter's details. A right click opens the menu. This works even while the board lets clicks pass through.
+@c_fn("pulse_tray_proc")
+fn tray_proc(window: u64, msg: u32, w: u64, l: i64) -> i64 needs { Shell } {
+    if msg == CALLBACK {
+        let chosen: u64 = 0u64
+        if l == 0x202i64 { chosen = if w >= 2u64 { METER + w - 2u64 } else if unpack(Shell.note(window, pulse.win.wide("marks"))).one { OVERVIEW } else { SETTINGS } }
+        if l == 0x205i64 {
+            let m = unpack(Shell.note(window, pulse.win.wide("marks")))
+            // Only the board asks with 0. A click on a tray icon is about no card.
+            if w != 0u64 { m.card = .None }
+            chosen = ask(window, m)
+        }
+        if chosen > 0u64 {
+            let _ = Shell.put_note(window, pulse.win.wide("chosen"), chosen)
+            // A harmless pointer message wakes the board, so the choice is carried out at once.
+            let board = Shell.find(0u64, pulse.win.wide(pulse.desktop.TITLE))
+            if board != 0u64 { let _ = Shell.post(board, 0x204u32, 2u64, 0x10001i64) }
+        }
+        return 0i64
+    }
+    Shell.default_handler(window, msg, w, l)
+}
+
+@derive(Copy) pub struct Tray { window: u64 = 0u64, icon: u64 = 0u64, shown: bool = false, meters: [u64; 6] = [0u64; 6], last: [u64; 6] = [0u64; 6] }
+
+/// The menu opens from the hidden window's own handler, never in the middle of drawing.
+pub fn Tray.open_menu(t: Tray, m: Marks) needs { Shell } {
+    let _ = Shell.put_note(t.window, pulse.win.wide("marks"), m.pack())
+    let _ = Shell.post(t.window, CALLBACK, 0u64, 0x205i64)
+}
+
+/// The name of the card the menu is about to be opened for.
+pub fn Tray.name(t: Tray, name: str) needs { Shell } { if t.window != 0u64 { let _ = Shell.set_text(t.window, pulse.win.wide(name)) } }
+
+/// Gives a window the drop from the program file. Builds without one keep the plain Windows icon.
+pub fn wear_icon(title: str) -> bool needs { Shell } {
+    let w = Shell.find(0u64, pulse.win.wide(title))
+    if w == 0u64 { return false }
+    for one in [(0u64, 16i32), (1u64, 32i32)] {
+        let (which, size) = one
+        // Shared icons belong to Windows, so they need no cleaning up.
+        let icon = Shell.load_icon(Shell.module(0u64), 1u64, 1u32, size, size, 0x8000u32)
+        if icon != 0u64 { let _ = Shell.post(w, 0x80u32, which, icon.to_i64()) }
+    }
+    true
+}
+
+/// A file window that is still open would keep the program alive after its end.
+pub fn close_choosers() needs { Shell } {
+    for title in ["Pulse Blood - choose SHA256SUMS", "Pulse Blood - choose the downloaded file", "Pulse Blood - open a layout", "Pulse Blood - save the layout"] {
+        let w = Shell.find(0u64, pulse.win.wide(title))
+        if w != 0u64 { let _ = Shell.post(w, 0x10u32, 0u64, 0i64) }
+    }
+}
+
+pub fn Tray.mark(t: Tray, m: Marks) needs { Shell } { if t.window != 0u64 { let _ = Shell.put_note(t.window, pulse.win.wide("marks"), m.pack()) } }
+
+/// The choice made in the menu since the last look, 0 for none.
+pub fn Tray.chosen(t: Tray) -> u64 needs { Shell } { if t.window == 0u64 { 0u64 } else { Shell.drop_note(t.window, pulse.win.wide("chosen")) } }
+
+/// What a tray meter shows: a ring that fills with the value, and a number or a sign in the middle.
+@derive(Copy, Eq) pub struct Face { value: f64 = -1.0, sign: Sign = Sign.Number, color: u32 = 0xFFFFFFu32, ground: u32 = 0x111522u32 }
+
+@derive(Copy, Eq, Show) pub enum Sign { Number, Arrows, Drive }
+
+/// How far around the circle a point lies, clockwise from the top, 0 to 1. Close enough for 32 pixels.
+pub fn turn_of(x: f64, y: f64) -> f64 {
+    let ax = if x < 0.0 { -x } else { x }
+    let ay = if y < 0.0 { -y } else { y }
+    if ax + ay == 0.0 { return 0.0 }
+    let t = std.num.min(ax, ay) / std.num.max(ax, ay)
+    let a = t * (0.7854 + 0.273 * (1.0 - t)) / 6.2832
+    let quarter = if ax <= ay { a } else { 0.25 - a }
+    if y < 0.0 { if x >= 0.0 { quarter } else { 1.0 - quarter } } else if x >= 0.0 { 0.5 - quarter } else { 0.5 + quarter }
+}
+
+fn part(rgb: u32, i: u64) -> f64 { ((rgb >> (8u32 * i.to_u32())) & 255u32).to_f64() }
+
+/// The picture of one tray meter: 32x32 pixels, blue, green, red and opacity, top row first.
+pub fn meter_picture(f: Face) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let full = if f.sign is .Number { std.num.clamp(f.value / 100.0, 0.0, 1.0) } else { 1.0 }
+    for y in 0u64..32u64 { for x in 0u64..32u64 {
+        let dx = x.to_f64() - 15.5
+        let dy = y.to_f64() - 15.5
+        let far = std.f64.sqrt(dx * dx + dy * dy)
+        let solid = std.num.clamp(16.2 - far, 0.0, 1.0)
+        if solid <= 0.0 { continue }
+        let ring = std.num.clamp(far - 12.6, 0.0, 1.0)
+        let lit = full > 0.0 && turn_of(dx, dy) <= full
+        let at = (y * 32u64 + x) * 4u64
+        for i in 0u64..3u64 {
+            let ground = part(f.ground, i)
+            let edge = if lit { part(f.color, i) } else { ground + (part(f.color, i) - ground) * 0.22 }
+            out[at + i] = (ground + (edge - ground) * ring + 0.5).to_u8()
+        }
+        out[at + 3u64] = (solid * 255.0 + 0.5).to_u8()
+    } }
+    match f.sign {
+        .Number => number(mut out, f.value)
+        .Arrows => { sign(mut out, [0b0000100u64, 0b0001110u64, 0b0010101u64, 0b0000100u64, 0b0000100u64, 0b0000100u64, 0b0000100u64], 6u64, 9u64); sign(mut out, [0b0000100u64, 0b0000100u64, 0b0000100u64, 0b0000100u64, 0b0010101u64, 0b0001110u64, 0b0000100u64], 16u64, 9u64) }
+        .Drive => sign(mut out, [0b0001111u64, 0b0010001u64, 0b0010001u64, 0b0010001u64, 0b0010001u64, 0b0010001u64, 0b0001111u64], 11u64, 9u64)
+    }
+    out
+}
+
+fn dot(mut out: Vec<u8>, x: u64, y: u64) {
+    if x >= 32u64 || y >= 32u64 { return }
+    for i in 0u64..4u64 { out[(y * 32u64 + x) * 4u64 + i] = 255u8 }
+}
+
+/// Seven rows of five columns, each two pixels wide and high.
+fn sign(mut out: Vec<u8>, rows: [u64; 7], left: u64, top: u64) {
+    for y in 0u64..14u64 { for x in 0u64..10u64 { if (rows[y / 2u64] >> (x / 2u64)) & 1u64 != 0u64 { dot(mut out, left + x, top + y) } } }
+}
+
+/// White figures in the middle, or a dash when there is no reading.
+fn number(mut out: Vec<u8>, value: f64) {
+    if value < 0.0 { for x in 11u64..21u64 { for y in 15u64..17u64 { dot(mut out, x, y) } }; return }
+    let n = std.num.min((value + 0.5).to_u64(), 100u64)
+    let figures: Vec<u64> = if n >= 100u64 { [1u64, 0u64, 0u64] } else if n >= 10u64 { [n / 10u64, n % 10u64] } else { [n] }
+    let k: u64 = if figures.len() == 3u64 { 2u64 } else { 3u64 }
+    let gap: u64 = 2u64
+    let left = (32u64 - (figures.len() * (3u64 * k + gap) - gap)) / 2u64
+    // The figures are a little taller than wide, five rows of three pixels.
+    for d in 0u64..figures.len() { for y in 0u64..15u64 { for x in 0u64..3u64 * k {
+        if (GLYPHS[figures[d]] >> (y / 3u64 * 3u64 + x / k)) & 1u64 != 0u64 { dot(mut out, left + d * (3u64 * k + gap) + x, 8u64 + y) }
+    } } }
+}
+
+/// Three columns by five rows for each digit, lowest bit first.
+const GLYPHS: [u64; 10] = [0b111101101101111u64, 0b111010010011010u64, 0b111001111100111u64, 0b111100111100111u64, 0b100100111101101u64, 0b111100111001111u64, 0b111101111001111u64, 0b100100100100111u64, 0b111101111101111u64, 0b111100111101111u64]
+
+/// A number for a text and a face, to see whether an icon has to change.
+fn print_of(f: Face, tip: str) -> u64 {
+    let n: u64 = 1469598103u64
+    for c in tip.chars() { let v: u32 = c; n = (n * 31u64 + v.to_u64()) & 0xFFFFFFFFFFFFu64 }
+    for v in [f.color.to_u64(), f.ground.to_u64(), if f.value < 0.0 { 999u64 } else { (f.value + 0.5).to_u64() }] { n = (n * 31u64 + v) & 0xFFFFFFFFFFFFu64 }
+    n + 1u64
+}
+
+/// Up to six extra icons: CPU, memory, network, graphics card, video memory and drives. Windows hears only of changes.
+pub fn Tray.meter(mut t: Tray, slot: u64, on: bool, face: Face, tip: str) needs { Shell } {
+    if t.window == 0u64 { return }
+    let id = 2u32 + slot.to_u32()
+    if !on {
+        if t.meters[slot] != 0u64 {
+            let d = data(t, 0u32, "", "", "")
+            d[4u64] = id
+            let _ = Shell.notify(2u32, mut d)
+            let _ = Shell.free_icon(t.meters[slot])
+            t.meters[slot] = 0u64
+            t.last[slot] = 0u64
+        }
+        return
+    }
+    let now = print_of(face, tip)
+    if t.last[slot] == now { return }
+    let mask: [u8; 128] = [0u8; 128]
+    let icon = Shell.make_icon(0u64, 32i32, 32i32, 1u8, 32u8, mask, meter_picture(face))
+    let d = data(Tray { icon: icon, ..t }, 7u32, tip, "", "")
+    d[4u64] = id
+    let there = t.meters[slot] != 0u64 && Shell.notify(1u32, mut d) != 0i32
+    // After Explorer restarted, or at sign-in before it is ready, the icon is added on a later try.
+    if !there { there = Shell.notify(0u32, mut d) != 0i32 }
+    if t.meters[slot] != 0u64 { let _ = Shell.free_icon(t.meters[slot]) }
+    t.meters[slot] = icon
+    t.last[slot] = if there { now } else { 0u64 }
+}
+
+/// A 32x32 picture: a red drop with a white pulse line. 32-bit colors, top row first.
+fn picture() -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0u64..32u64 {
+        for x in 0u64..32u64 {
+            let dx = x.to_f64() - 15.5
+            let dy = y.to_f64() - 20.0
+            let half = if dy >= 0.0 { 0.0 } else { std.num.max(0.0, 9.6 * (1.0 + dy / 19.0)) }
+            let inside = if dy >= 0.0 { dx * dx + dy * dy <= 100.0 } else { dx <= half && dx >= -half }
+            let beat = pulse_row(x)
+            let line = x >= 7u64 && x <= 24u64 && (y == beat || y == beat + 1u64)
+            if !inside { for _ in 0u64..4u64 { out.push(0u8) } }
+            else if line { for _ in 0u64..4u64 { out.push(255u8) } }
+            else { out.push(38u8); out.push(38u8); out.push(220u8); out.push(255u8) }
+        }
+    }
+    out
+}
+
+fn pulse_row(x: u64) -> u64 {
+    match x { 12u64 => 18u64, 13u64 => 15u64, 14u64 => 17u64, 15u64 => 21u64, 16u64 => 25u64, 17u64 => 23u64, 18u64 => 20u64, _ => 20u64 }
+}
+
+fn put(mut d: [u32], at_byte: u64, units: u64, text: str) {
+    let w = pulse.win.wide(text)
+    for i in 0u64..units {
+        let c: u32 = if i + 1u64 < units && i < w.len() { w[i].to_u32() } else { 0u32 }
+        let word = at_byte / 4u64 + i / 2u64
+        d[word] = if i % 2u64 == 0u64 { (d[word] & 0xFFFF0000u32) | c } else { (d[word] & 0xFFFFu32) | (c << 16u32) }
+    }
+}
+
+/// NOTIFYICONDATAW, 976 bytes on 64-bit Windows.
+fn data(t: Tray, flags: u32, tip: str, title: str, text: str) -> [u32; 244] {
+    let d: [u32; 244] = [0u32; 244]
+    d[0u64] = 976u32
+    d[2u64] = (t.window & 0xFFFFFFFFu64).to_u32()
+    d[3u64] = (t.window >> 32u64).to_u32()
+    d[4u64] = 1u32
+    d[5u64] = flags
+    d[6u64] = CALLBACK
+    d[8u64] = (t.icon & 0xFFFFFFFFu64).to_u32()
+    d[9u64] = (t.icon >> 32u64).to_u32()
+    put(mut d, 40u64, 128u64, tip)
+    put(mut d, 304u64, 256u64, text)
+    put(mut d, 820u64, 64u64, title)
+    d
+}
+
+/// Must run on the window's own thread, because Windows calls the handler there.
+pub fn open() -> Tray needs { Shell } {
+    // A hidden tool window. Windows closes a menu on a click elsewhere only when its owner can come to the front.
+    let w = Shell.create(0x80u32, pulse.win.wide("STATIC"), pulse.win.wide("Pulse Blood Tray"), 0x80000000u32, 0i32, 0i32, 0i32, 0i32, 0i64, 0u64, 0u64, 0u64)
+    if w == 0u64 { return Tray {} }
+    let _ = Shell.set_handler(w, -4i32, Shell.handler())
+    let mask: [u8; 128] = [0u8; 128]
+    let icon = Shell.make_icon(0u64, 32i32, 32i32, 1u8, 32u8, mask, picture())
+    Tray { window: w, icon: icon }
+}
+
+/// Whether one of the six icons is beside the clock now.
+pub fn Tray.metered(t: Tray) -> bool { for n in t.last { if n != 0u64 { return true } }; false }
+
+/// The six icons are sent again with their next readings, in case Explorer was restarted.
+pub fn Tray.refresh(mut t: Tray) { for i in 0u64..6u64 { t.last[i] = std.num.min(t.last[i], 1u64) } }
+
+/// Shows the drop and its text. Adds it again after Explorer restarts. Takes it away when the six icons are enough.
+pub fn Tray.show(mut t: Tray, tip: str, on: bool) needs { Shell } {
+    if t.window == 0u64 { return }
+    if !on {
+        if t.shown { let gone = data(t, 0u32, "", "", ""); let _ = Shell.notify(2u32, mut gone); t.shown = false }
+        return
+    }
+    // NIF_MESSAGE | NIF_ICON | NIF_TIP
+    let d = data(t, 7u32, tip, "", "")
+    if t.shown && Shell.notify(1u32, mut d) != 0i32 { return }
+    t.shown = Shell.notify(0u32, mut d) != 0i32
+}
+
+pub fn Tray.tell(t: Tray, note: pulse.alerts.Note) -> bool needs { Shell } {
+    if !t.shown && !t.metered() { return false }
+    // NIF_INFO, with this program's own icon in the notification.
+    let d = data(t, 0x10u32, "", note.title, note.text)
+    // Without the drop the notification comes from the first of the six icons.
+    if !t.shown { for i in 0u64..6u64 { if t.last[i] != 0u64 { d[4u64] = 2u32 + i.to_u32(); break } } }
+    // NIIF_USER | NIIF_LARGE_ICON
+    d[237u64] = 0x24u32
+    d[242u64] = d[8u64]
+    d[243u64] = d[9u64]
+    if Shell.notify(1u32, mut d) != 0i32 { return true }
+    // Windows may refuse the picture's size at some display scales; its own icon always fits.
+    d[237u64] = 1u32
+    d[242u64] = 0u32
+    d[243u64] = 0u32
+    Shell.notify(1u32, mut d) != 0i32
+}
+
+pub fn Tray.close(mut t: Tray) needs { Shell } {
+    if t.window == 0u64 { return }
+    for i in 0u64..6u64 { t.meter(i, false, Face {}, "") }
+    let d = data(t, 0u32, "", "", "")
+    let _ = Shell.notify(2u32, mut d)
+    let _ = Shell.destroy(t.window)
+    if t.icon != 0u64 { let _ = Shell.free_icon(t.icon) }
+}
+
+test "notification layout" {
+    let d = data(Tray { window: 0x100000002u64 }, 7u32, "ab", "T", "long")
+    assert d[2u64] == 2u32 && d[3u64] == 1u32
+    assert d[10u64] == 0x620061u32
+    assert d[76u64] == 0x6F006Cu32
+    assert d[205u64] == 0x54u32
+    let long = data(Tray {}, 0u32, std.text.repeat("x", 500u64), "", "")
+    assert (long[73u64] >> 16u32) == 0u32
+    assert picture().len() == 4096u64
+}
+
+test "menu marks survive the trip through one number" {
+    let m = Marks { through: true, free: true, theme: 7u64, layout: 3u64, profile: 2u64, card: .Some(13u64), design: 5u64, board: false, one: true, bits: true }
+    assert unpack(m.pack()) == m
+    assert unpack(Marks {}.pack()) == Marks {}
+}
+
+test "a tray meter fills its ring and shows its number" {
+    assert turn_of(0.0, -5.0) == 0.0 && turn_of(5.0, 0.0) == 0.25 && turn_of(0.0, 5.0) == 0.5 && turn_of(-5.0, 0.0) == 0.75
+    let before: u64 = 0u64
+    for n in [0.0f64, 7.0, 42.0, 99.0, 100.0] {
+        let p = meter_picture(Face { value: n, color: 0xFF0000u32, ground: 0u32 })
+        assert p.len() == 4096u64 && p[3u64] == 0u8
+        let ring: u64 = 0u64
+        let white: u64 = 0u64
+        for i in 0u64..1024u64 { if p[i * 4u64 + 2u64] == 255u8 { if p[i * 4u64] == 255u8 { white += 1u64 } else { ring += 1u64 } } }
+        assert white > 40u64 && white < 300u64 && ring >= before
+        before = ring
+    }
+    assert before > 150u64
+    assert print_of(Face { value: 5.0 }, "a") != print_of(Face { value: 6.0 }, "a") && print_of(Face {}, "a") != print_of(Face {}, "b")
+}

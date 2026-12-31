@@ -1,0 +1,1824 @@
+/// Pulse Blood: a desktop monitor written in Blood, separate from Nyx Pulse.
+namespace pulse
+
+@derive(Copy, Eq, Show) pub enum WinId { Board, Center, Details, Pop { number: u64 } }
+
+@derive(Copy, Eq, Show) pub enum Setting {
+    Topmost, Locked, Through, Twelve, Alerts
+    Free, Snap, Keep, Oled, Heat, Dim, Smooth, Saver, Board
+    NetAlert, DriveAlert, DiskAlert, Quiet
+    KeepHistory, KeepTraffic, PlanPrivate, Bits, TrayCpu, TrayRam, TrayGpu, TrayNet, TrayVram, TrayDrives, TrayOne, TrayDrop, Game
+    /// The device being edited; nothing is used before the owner saves it.
+    DevOn, DevAlert
+}
+
+/// Every number a slider, a segment or a menu line can set.
+@derive(Copy, Eq, Show) pub enum Number {
+    Theme, Design, Tint, Opacity, Scale, Glass, Layout, Gap, Corners, Face
+    CpuLimit, RamLimit, VramLimit, PlanAlert, Spacing, Rank
+    CardTheme, CardGlass, CardDesign, CardOpacity, CardSize, CardScale
+    /// These change only what a window shows and are not saved.
+    Range, Tab, Pick, Device, DevSystem, DevEvery, DevView
+}
+
+@derive(Show) pub enum Msg {
+    Beat
+    Glide
+    Quit
+    Press { x: f32, y: f32 }
+    Drag
+    Release
+    Hover { x: f32, y: f32 }
+    Leave
+    Menu { x: f32, y: f32 }
+    /// The wheel turned over the board. It only resizes while Ctrl is held.
+    Wheel { larger: bool, x: f32, y: f32 }
+    Zoom { larger: bool }
+    OpenCenter
+    CloseCenter
+    TestNote
+    CloseDetails
+    /// The small pop-up for a card, or for the whole system without one.
+    Pop { card: Option<pulse.config.Card> }
+    ClosePop
+    WatchPop
+    EditCards
+    /// Looks whether the pointer left the place where a hover text is shown.
+    Peek
+    SortDrives
+    CheckWeather
+    CheckLinks
+    /// Windows' Resource Monitor, or the error log in Notepad.
+    OpenMonitor
+    OpenLog
+    Open { card: pulse.config.Card }
+    Set { what: Number, n: i64 }
+    Flip { what: Setting }
+    Toggle { card: pulse.config.Card }
+    Shift { card: pulse.config.Card, later: bool }
+    MatchAll
+    Snooze
+    ResetPlaces
+    CheckPlans
+    CompareNet
+    Pin { letter: str }
+    Adapter { name: str }
+    CityText { text: str }
+    FindCity
+    TakeCity { i: u64 }
+    AutoCity
+    Profile { n: u64 }
+    Export
+    Import
+    AtSignIn { on: bool }
+    /// 0 name, 1 host, 2 user, 3 port, 4 first path, 5 second path.
+    DevText { field: u64, text: str }
+    DevSave
+    DevForget
+    Test { what: u64 }
+    /// Turns a connection on or off. Claude is tested first.
+    Allow { what: u64 }
+    PickRelease
+}
+
+/// What is known about one remote device.
+pub struct Remote {
+    card: pulse.slow.Triple = pulse.slow.Triple {}
+    last: pulse.remote.Last = pulse.remote.Last {}
+    /// The system found by an earlier check.
+    system: u64 = 0u64
+    /// Goes up with every change and every sleep, so an answer to an older question is not used.
+    turn: u64 = 0u64
+    watch: pulse.alerts.Watch = pulse.alerts.Watch {}
+    checked: u64 = 0u64
+}
+
+/// Where the pointer and the board were when the button went down. `card` is set for a free card or a card that changes places.
+@derive(Copy) pub struct Grab { px: i64, py: i64, bx: i64, by: i64, cx: f32, cy: f32, moved: bool = false, alt: bool = false, card: Option<pulse.config.Card> = .None }
+
+pub struct State {
+    cfg: pulse.config.Config = pulse.config.Config {}
+    r: pulse.readings.Readings = pulse.readings.Readings {}
+    now: pulse.cards.Now = pulse.cards.Now {}
+    quality: pulse.slow.Quality = pulse.slow.Quality {}
+    health: pulse.slow.Triple = pulse.slow.Triple {}
+    ai: pulse.slow.Triple = pulse.slow.Triple {}
+    remotes: Vec<Remote> = [Remote {}, Remote {}, Remote {}, Remote {}]
+    plans: pulse.slow.Plans = pulse.slow.Plans {}
+    sensors: pulse.parse.Sensors = pulse.parse.Sensors {}
+    top: Vec<str> = []
+    /// The five programs that use the most processor time and memory, for the details of those cards.
+    top_cpu: Vec<str> = []
+    top_memory: Vec<str> = []
+    links: Vec<str> = []
+    compute: Vec<str> = []
+    address: str = ""
+    weather: pulse.parse.Weather = pulse.parse.Weather {}
+    weather_failed: bool = false
+    place: pulse.parse.Place = pulse.parse.Place {}
+    place_until: u64 = 0u64
+    disks: Vec<pulse.native.Disk> = []
+    disks_listed: u64 = 0u64
+    top_last: Vec<pulse.native.Spent> = []
+    top_at: u64 = 0u64
+    /// When each kind of job may run next, in Unix seconds, and whether one is running now.
+    due: [u64; 15] = [0u64; 15]
+    busy: [bool; 15] = [false; 15]
+    /// Jobs the owner asked for with a button.
+    asks: Vec<pulse.jobs.Job> = []
+    disk_watch: pulse.alerts.Watch = pulse.alerts.Watch {}
+    holds: [pulse.alerts.Hold; 5] = [pulse.alerts.Hold {}; 5]
+    /// A second has passed since the tray icon was last looked after.
+    tick: bool = true
+    beats: u64 = 0u64
+    /// Notifications waiting to be shown.
+    notes: Vec<pulse.alerts.Note> = []
+    last_note: u64 = 0u64
+    /// A full-screen program is in front.
+    occupied: bool = false
+    /// A full-screen game runs and the owner wants fewer readings then.
+    gaming: bool = false
+    /// Windows uses its high-contrast colors.
+    contrast: bool = false
+    /// Where the pointer was a second ago, and where a hover text was opened and when.
+    rest: [i64; 2] = [-1i64, -1i64]
+    hint: Option<(i64, i64)> = .None
+    hinted: u64 = 0u64
+    hint_text: str = ""
+    /// The drive table is sorted by activity instead of pins.
+    by_activity: bool = false
+    pop: Option<pulse.pop.Pop> = .None
+    pops: u64 = 0u64
+    /// The card under the pointer, and where on it.
+    hot: Option<pulse.config.Card> = .None
+    hot_x: f32 = 0.0
+    hot_y: f32 = 0.0
+    /// Windows' own animations are on.
+    animated: bool = true
+    memory: pulse.history.Memory = pulse.history.Memory {}
+    traffic: pulse.history.Traffic = pulse.history.Traffic {}
+    counted_down: f64 = 0.0
+    counted_up: f64 = 0.0
+    filling: Vec<pulse.history.Filling> = []
+    limits: Vec<pulse.history.Limit> = []
+    /// Lines for the error log that are not written yet, and the newest ones for the settings window.
+    log: Vec<str> = []
+    logged: Vec<str> = []
+    broken: Vec<str> = []
+    page: u64 = 0u64
+    drag: Option<Grab> = .None
+    carry: Option<pulse.config.Card> = .None
+    target: Option<pulse.config.Card> = .None
+    /// The meter whose last minute is open in place.
+    open: Option<pulse.config.Card> = .None
+    menu_card: Option<pulse.config.Card> = .None
+    center: bool = false
+    details: Option<pulse.config.Card> = .None
+    range: u64 = 0u64
+    tab: u64 = 0u64
+    pick: u64 = 1u64
+    city_text: str = ""
+    cities: Vec<pulse.parse.Place> = []
+    searching: bool = false
+    adapters: Vec<str> = []
+    /// A profile chosen in the menu, and the last word about an exported or imported layout.
+    wish: Option<u64> = .None
+    said: str = ""
+    compared: Vec<str> = []
+    at_sign_in: bool = false
+    /// The device form of the settings window.
+    slot: u64 = 0u64
+    draft: pulse.remote.Device = pulse.remote.Device {}
+    port: str = "22"
+    /// The last words of each connection's test, and which tests run now.
+    told: Vec<str> = ["", "", "", "", "", "", "", "", ""]
+    testing: [bool; 9] = [false; 9]
+    /// The encrypted file could not be opened, so everything in it is off.
+    locked_out: bool = false
+    /// The checksum list the owner chose, and what came out of it.
+    release: Option<pulse.release.List> = .None
+    checked: str = ""
+    picking: bool = false
+    /// A layout file the owner chose, for the main loop.
+    file: Option<(pulse.jobs.Picking, str)> = .None
+    /// A provider was turned off, so its saved history has to go now.
+    forgot: bool = false
+    /// Invented readings, see `pulse.demo`.
+    demo: bool = false
+    /// The settings window already has its icon.
+    dressed: bool = false
+    /// The softened desktop picture, its size and the board's place on it in board points.
+    image: ui.ImageId = ui.ImageId.none()
+    wall: Option<pulse.wall.Wall> = .None
+    wall_key: str = ""
+    picture_w: f32 = 0.0
+    picture_h: f32 = 0.0
+    wall_w: f32 = 0.0
+    wall_h: f32 = 0.0
+    wall_x: f32 = 0.0
+    wall_y: f32 = 0.0
+    board_w: f32 = 442.0
+    board_h: f32 = 400.0
+    dpi: f32 = 1.0
+    /// All screens and the first screen without its taskbar: left, top, width, height in pixels.
+    desk: [i64; 4] = [0i64, 0i64, 1920i64, 1080i64]
+    work: [i64; 4] = [0i64, 0i64, 1920i64, 1040i64]
+    screen: [i64; 2] = [1920i64, 1080i64]
+    glide: f32 = 0.0
+    beat_ms: u64 = 0u64
+    hovered: u64 = 0u64
+    dimmed: bool = false
+    /// The settings changed and are not saved yet.
+    dirty: bool = false
+    /// The window's size, level, shape or mouse mode has to be applied again.
+    restyle: bool = true
+    waiting: bool = false
+}
+
+/// Screen pixels for one board point.
+pub fn State.unit(s: State) -> f32 { s.cfg.scale.to_f32() / 100.0 * s.dpi }
+
+/// Where every card is, in board points from the window's corner.
+pub fn State.places(s: State) -> Vec<pulse.board.Slot> {
+    if !s.cfg.free { return pulse.board.slots(s.cfg, s.work[2u64].to_f32() / s.unit() - 2.0 * s.cfg.gap.to_f32(), s.open) }
+    let out = pulse.board.free_slots(s.cfg, s.unit())
+    for i in 0u64..out.len() {
+        let one = out[i]
+        out[i] = pulse.board.Slot { x: one.x - s.desk[0u64].to_f32() / s.unit(), y: one.y - s.desk[1u64].to_f32() / s.unit(), ..one }
+    }
+    out
+}
+
+pub fn State.meter(s: State, card: pulse.config.Card) -> pulse.readings.Reading {
+    match card { .Memory => s.r.memory.clone(), .Gpu => s.r.gpu.clone(), .Vram => s.r.vram.clone(), .Network => s.r.down.clone(), _ => s.r.cpu.clone() }
+}
+
+pub fn State.card_at(s: State, x: f32, y: f32) -> Option<pulse.board.Slot> {
+    let found: Option<pulse.board.Slot> = .None
+    for slot in s.places() { if slot.holds(x, y) { found = .Some(slot) } }
+    found
+}
+
+/// Works out the window's size and how the desktop picture lies behind it.
+pub fn State.measure(mut s: State) {
+    let unit = s.unit()
+    if s.cfg.free {
+        s.board_w = s.desk[2u64].to_f32() / unit
+        // One pixel short, so Windows never takes the board for a full-screen program.
+        s.board_h = (s.desk[3u64] - 1i64).to_f32() / unit
+    } else {
+        let (w, h) = pulse.board.size(s.places())
+        s.board_w = w
+        s.board_h = h
+    }
+    if s.picture_w > 0.0 {
+        // Windows' "Fill": the picture covers the first screen and is centered on it.
+        let sw = s.screen[0u64].to_f32()
+        let sh = s.screen[1u64].to_f32()
+        let k = std.num.max(sw / s.picture_w, sh / s.picture_h)
+        s.wall_w = s.picture_w * k / unit
+        s.wall_h = s.picture_h * k / unit
+        let x = if s.cfg.free { s.desk[0u64] } else { s.cfg.x }
+        let y = if s.cfg.free { s.desk[1u64] } else { s.cfg.y }
+        s.wall_x = (x.to_f32() - (sw - s.picture_w * k) / 2.0) / unit
+        s.wall_y = (y.to_f32() - (sh - s.picture_h * k) / 2.0) / unit
+    }
+}
+
+pub fn shell(s: State, mut sh: ui.app.Shell<WinId, Msg>) {
+    if s.cfg.board {
+        sh.window_with(WinId.Board, pulse.desktop.TITLE, ui.app.WindowSpec {
+            kind: .OverlayHud {
+                size: ui.Size { w: s.board_w, h: s.board_h }
+                level: if s.cfg.topmost { ui.WindowLevel.Floating } else { ui.WindowLevel.Normal }
+            }
+            theme: if s.cfg.theme == 1u64 { .Light } else { .Dark }
+            capacity: 2048u64
+        })
+        sh.on_close(Msg.Quit)
+    }
+    if s.center {
+        sh.window_with(WinId.Center, "Pulse Blood Settings", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: pulse.center.W, h: pulse.center.H } }, capacity: 2048u64 })
+        sh.on_close(Msg.CloseCenter)
+    }
+    if s.details is .Some(card) {
+        sh.window_with(WinId.Details, "Pulse Blood - ${pulse.details.title(s.cfg, card)}", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: pulse.details.W, h: pulse.details.H } }, capacity: 1024u64 })
+        sh.on_close(Msg.CloseDetails)
+    }
+    if s.pop is .Some(p) {
+        // Shown only once it is at its place. Each one is a new window, because a window keeps its first size.
+        sh.window_with(WinId.Pop { number: p.number }, pulse.pop.TITLE, ui.app.WindowSpec {
+            kind: .OverlayHud { size: ui.Size { w: pulse.pop.W, h: pulse.pop.height(p.card) }, level: ui.WindowLevel.PopUp }
+            capacity: 1024u64
+        })
+        sh.on_close(Msg.ClosePop)
+        sh.every("pop", std.time.millis(if p.placed { 100 } else { 15 }), Msg.WatchPop)
+    }
+    sh.every("beat", std.time.millis(if s.gaming { 4000 } else { 1000 }), Msg.Beat)
+    if s.hint is .Some(_) && !s.hint_text.is_empty() { sh.every("peek", std.time.millis(120), Msg.Peek) }
+    if s.cfg.smooth && !s.cfg.saver && s.cfg.board && !s.occupied { sh.every("glide", std.time.millis(66), Msg.Glide) }
+    if s.drag is .Some(_) { sh.every("held", std.time.millis(100), Msg.Drag) }
+    if s.waiting { sh.every("wait", std.time.millis(30), Msg.Glide) }
+}
+
+pub fn draw(id: WinId, s: State, mut v: ui.View<Msg>) {
+    match id {
+        .Board => pulse.cards.board(mut v, s)
+        .Center => pulse.center.draw(mut v, s)
+        .Details => { if s.details is .Some(card) { pulse.details.draw(mut v, s, card) } }
+        .Pop { .. } => { if s.pop is .Some(p) { pulse.pop.draw(mut v, s, p) } }
+    }
+}
+
+/// The card chosen on the settings window's Cards page.
+pub fn State.picked(s: State) -> pulse.config.Card { pulse.config.Card.at(s.pick) }
+
+fn set(mut s: State, what: Number, value: i64) -> bool {
+    let n = std.num.max(value, 0i64).to_u64()
+    let own = s.cfg.look(s.picked())
+    match what {
+        .Range => { s.range = n; return false }
+        .Tab => { s.tab = n; if n == CONNECT { open_device(mut s, s.slot) }; return false }
+        .Device => { open_device(mut s, std.num.min(n, 3u64)); return false }
+        .DevSystem => { s.draft.system = n; return false }
+        .DevEvery => { s.draft.seconds = if n == 15u64 { 15u64 } else { 30u64 }; return false }
+        .DevView => { s.draft.storage = n == 1u64; return false }
+        .Pick => { s.pick = std.num.min(n, pulse.config.CARDS - 1u64); return false }
+        .Theme => s.cfg.set_theme(n)
+        .Design => { s.cfg.design = n; for i in 0u64..pulse.config.CARDS { let l = s.cfg.look(pulse.config.Card.at(i)); l.design = -1i64; s.cfg.set_look(l) } }
+        .Tint => s.cfg.tint = n
+        .Opacity => s.cfg.opacity = n
+        .Scale => s.cfg.scale = n
+        .Glass => s.cfg.glass = n
+        .Layout => { s.cfg.layout = n; s.open = .None }
+        .Gap => s.cfg.gap = n
+        .Corners => s.cfg.corners = n
+        .Face => s.cfg.face = n
+        .CpuLimit => s.cfg.cpu_limit = if n < 50u64 { 0u64 } else { n }
+        .RamLimit => s.cfg.ram_limit = if n < 50u64 { 0u64 } else { n }
+        .VramLimit => s.cfg.vram_limit = if n < 50u64 { 0u64 } else { n }
+        .PlanAlert => s.cfg.plan_alert = n
+        .Spacing => s.cfg.spacing = n
+        .Rank => { s.cfg.rank = n; s.top = []; s.due[TOP] = 0u64 }
+        .CardTheme => { own.theme = value; s.cfg.set_look(own) }
+        .CardGlass => { own.glass = value; s.cfg.set_look(own) }
+        .CardDesign => { own.design = value; s.cfg.set_look(own) }
+        .CardOpacity => { own.opacity = n; s.cfg.set_look(own) }
+        .CardSize => { own.size = n; s.cfg.set_look(own) }
+        .CardScale => { own.scale = n; s.cfg.set_look(own) }
+    }
+    s.cfg = pulse.config.Config.cleaned(s.cfg.clone())
+    true
+}
+
+/// The number of the settings window's Connections page.
+pub const CONNECT: u64 = 5u64
+
+fn open_device(mut s: State, slot: u64) {
+    s.slot = slot
+    s.draft = s.cfg.device(slot)
+    s.port = "${s.draft.port}"
+    s.told[slot] = ""
+}
+
+/// The form as a device. A port that is not a number becomes 0, which is refused.
+fn drafted(s: State) -> pulse.remote.Device {
+    let d = s.draft.clone()
+    d.name = d.name.trim()
+    d.host = d.host.trim()
+    d.user = d.user.trim()
+    d.first = if d.first.trim().is_empty() { "/" } else { d.first.trim() }
+    d.second = d.second.trim()
+    d.port = pulse.parse.number(s.port.trim()) ?? 0u64
+    d
+}
+
+/// Forgets what was read from a device and refuses answers that are still on their way.
+fn reset_remote(mut s: State, slot: u64, after: u64) {
+    s.remotes[slot] = Remote { turn: s.remotes[slot].turn + 1u64 }
+    s.busy[remote_kind(slot)] = false
+    s.due[remote_kind(slot)] = s.now.unix + after
+}
+
+pub fn remote_kind(slot: u64) -> u64 { if slot == 0u64 { NAS } else { DEVICES + slot } }
+
+/// After sleep the network needs a moment, and answers from before are no longer true.
+pub fn woke(mut s: State) {
+    s.r.gap()
+    s.r.last_index = 0u32
+    for slot in 0u64..4u64 { if s.cfg.device(slot).on { reset_remote(mut s, slot, 4u64 + slot); s.remotes[slot].card.foot = "Reading again after sleep…" } }
+    for kind in [PING, CODEX, CLAUDE, ADDRESS, WEATHER] { s.due[kind] = std.num.max(s.due[kind], s.now.unix + 5u64) }
+}
+
+/// Turning a plan provider off also clears what Pulse remembers of it.
+fn forget_plan(mut s: State, what: u64) {
+    let who = if what == pulse.jobs.T_CODEX { "ChatGPT" } else { "Claude" }
+    if what == pulse.jobs.T_CODEX { s.plans.codex = []; s.plans.codex_at = 0u64; s.plans.codex_failed = false } else { s.plans.claude = []; s.plans.claude_at = 0u64; s.plans.claude_failed = false }
+    s.limits.retain { l => l.who != who }
+    s.cfg.told.retain { t => t.who != who }
+    s.forgot = true
+}
+
+fn try_out(mut s: State, what: u64, enable: bool) {
+    if s.testing[what] { return }
+    let d = drafted(s)
+    if what < 4u64 && !d.ready() { s.told[what] = if d.host.is_empty() { "Enter a host and a username first." } else { d.problem() }; return }
+    s.testing[what] = true
+    s.told[what] = "Testing…"
+    s.asks.push(pulse.jobs.Job.Test { what: what, device: d, place: chosen_place(s), now: s.now, enable: enable })
+}
+
+fn chosen_place(s: State) -> pulse.parse.Place { if s.cfg.city.is_empty() { pulse.parse.Place {} } else { pulse.parse.Place { name: s.cfg.city.clone(), lat: s.cfg.lat, lon: s.cfg.lon } } }
+
+/// The switches of the connections. Returns false when nothing changed yet.
+fn allow(mut s: State, what: u64) -> bool {
+    match what {
+        4u64 => { s.cfg.ai = !s.cfg.ai; s.due[AI] = 0u64; s.ai = pulse.slow.Triple {}; if s.cfg.ai { s.cfg.reveal(.Ai) } }
+        5u64 => { s.cfg.codex = !s.cfg.codex; s.due[CODEX] = 0u64; if s.cfg.codex { s.cfg.reveal(.Plans) } else { forget_plan(mut s, what) } }
+        6u64 => {
+            // A client that does not know /usage would spend part of the plan, so it has to prove itself first.
+            if !s.cfg.claude { try_out(mut s, what, true); return false }
+            s.cfg.claude = false
+            forget_plan(mut s, what)
+        }
+        7u64 => { s.cfg.weather = !s.cfg.weather; s.due[WEATHER] = 0u64 }
+        8u64 => { s.cfg.public_ip = !s.cfg.public_ip; s.address = ""; s.due[ADDRESS] = 0u64 }
+        _ => return false
+    }
+    true
+}
+
+fn save_device(mut s: State) -> bool {
+    let d = drafted(s)
+    let wrong = if d.on && d.host.is_empty() { "Enter a host and a username first." } else { d.problem() }
+    if !wrong.is_empty() { s.told[s.slot] = wrong; return false }
+    let old = s.cfg.device(s.slot)
+    s.told[s.slot] = "Saved."
+    s.draft = d.clone()
+    s.port = "${d.port}"
+    if d == old { return false }
+    s.cfg.set_device(s.slot, d.clone())
+    if d.on && !old.on { s.cfg.reveal(pulse.config.device_card(s.slot)) }
+    reset_remote(mut s, s.slot, 0u64)
+    true
+}
+
+fn forget_device(mut s: State) {
+    let card = pulse.config.device_card(s.slot)
+    s.cfg.set_device(s.slot, pulse.remote.Device {})
+    let name = card.label()
+    s.cfg.looks.retain { l => l.card != name }
+    if s.slot == 0u64 && s.cfg.shows(card) { s.cfg.toggle(card) }
+    if s.details == .Some(card) { s.details = .None }
+    reset_remote(mut s, s.slot, 0u64)
+    open_device(mut s, s.slot)
+}
+
+fn flip(mut s: State, what: Setting) -> bool {
+    match what {
+        .Topmost => s.cfg.topmost = !s.cfg.topmost
+        .Locked => s.cfg.locked = !s.cfg.locked
+        .Through => s.cfg.click_through = !s.cfg.click_through
+        .Twelve => s.cfg.twelve_hour = !s.cfg.twelve_hour
+        .Alerts => s.cfg.alerts = !s.cfg.alerts
+        .Free => {
+            s.open = .None
+            if !s.cfg.free {
+                // Every card starts where it is now in the group.
+                let k = s.unit()
+                for slot in s.places() {
+                    if slot.face is .History | .Focus { continue }
+                    let l = s.cfg.look(slot.card)
+                    if l.placed { continue }
+                    l.placed = true
+                    l.x = s.cfg.x + (slot.x * k).to_i64()
+                    l.y = s.cfg.y + (slot.y * k).to_i64()
+                    s.cfg.set_look(l)
+                }
+            }
+            s.cfg.free = !s.cfg.free
+        }
+        .Snap => s.cfg.snap = !s.cfg.snap
+        .Keep => s.cfg.keep_looks = !s.cfg.keep_looks
+        .Oled => s.cfg.oled = !s.cfg.oled
+        .Heat => s.cfg.heat = !s.cfg.heat
+        .Dim => { s.cfg.dim = !s.cfg.dim; s.hovered = s.now.unix; s.dimmed = false }
+        .Smooth => { s.cfg.smooth = !s.cfg.smooth; s.glide = 0.0 }
+        .Saver => { s.cfg.saver = !s.cfg.saver; s.glide = 0.0 }
+        .Board => s.cfg.board = !s.cfg.board
+        .NetAlert => s.cfg.net_alert = !s.cfg.net_alert
+        .DriveAlert => s.cfg.drive_alert = !s.cfg.drive_alert
+        .DiskAlert => s.cfg.disk_alert = !s.cfg.disk_alert
+        .Quiet => s.cfg.quiet = !s.cfg.quiet
+        .KeepHistory => { s.cfg.keep_history = !s.cfg.keep_history; s.forgot = true }
+        .KeepTraffic => { s.cfg.keep_traffic = !s.cfg.keep_traffic; s.forgot = true }
+        .PlanPrivate => s.cfg.plan_private = !s.cfg.plan_private
+        .Bits => s.cfg.bits = !s.cfg.bits
+        .TrayCpu => s.cfg.tray_cpu = !s.cfg.tray_cpu
+        .TrayRam => s.cfg.tray_ram = !s.cfg.tray_ram
+        .TrayGpu => s.cfg.tray_gpu = !s.cfg.tray_gpu
+        .TrayNet => s.cfg.tray_net = !s.cfg.tray_net
+        .TrayVram => s.cfg.tray_vram = !s.cfg.tray_vram
+        .TrayDrives => s.cfg.tray_drives = !s.cfg.tray_drives
+        .TrayOne => s.cfg.tray_one = !s.cfg.tray_one
+        .TrayDrop => s.cfg.tray_drop = !s.cfg.tray_drop
+        .Game => { s.cfg.game = !s.cfg.game; s.gaming = false }
+        .DevOn => { s.draft.on = !s.draft.on; return false }
+        .DevAlert => { s.draft.alerts = !s.draft.alerts; return false }
+    }
+    true
+}
+
+/// Every change that needs nothing from Windows, so it can be tested without a window.
+pub fn change(mut s: State, move msg: Msg) {
+    match move msg {
+        .Zoom { larger } => s.cfg.scale = if larger { std.num.min(s.cfg.scale + 5u64, 200u64) } else { std.num.max(s.cfg.scale - 5u64, 50u64) }
+        .OpenCenter => { s.center = true; return }
+        .CloseCenter => { s.center = false; return }
+        .TestNote => { s.notes.push(pulse.alerts.Note { title: "Pulse Blood", text: "Notifications work." }); s.last_note = 0u64; return }
+        .CloseDetails => { s.details = .None; return }
+        .Open { card } => { open_card(mut s, card); return }
+        .Pop { card } => { open_pop(mut s, card); return }
+        .ClosePop => { s.pop = .None; return }
+        .EditCards => { s.pop = .None; s.tab = 2u64; s.center = true; return }
+        .SortDrives => { s.by_activity = !s.by_activity; return }
+        .CheckWeather => { if !s.busy[WEATHER] && s.now.unix >= s.weather.at + 30u64 { s.due[WEATHER] = 0u64 }; return }
+        .CheckLinks => { s.links = ["Counting for one second…"]; s.asks.push(pulse.jobs.Job.Links); return }
+        .OpenMonitor => { s.asks.push(pulse.jobs.Job.Show { program: "resmon.exe", args: "" }); return }
+        .Set { what, n } => if !set(mut s, what, n) { return }
+        .Toggle { card } => s.cfg.toggle(card)
+        .Shift { card, later } => s.cfg.shift(card, later)
+        .Flip { what } => if !flip(mut s, what) { return }
+        .DevText { field, text } => {
+            match field { 0u64 => s.draft.name = text, 1u64 => s.draft.host = text, 2u64 => s.draft.user = text, 3u64 => s.port = text, 4u64 => s.draft.first = text, _ => s.draft.second = text }
+            return
+        }
+        .DevSave => if !save_device(mut s) { return }
+        .DevForget => forget_device(mut s)
+        .Test { what } => { if what < 9u64 { try_out(mut s, what, false) }; return }
+        .Allow { what } => if !allow(mut s, what) { return }
+        .PickRelease => { pick(mut s, .List); return }
+        .Export => { pick(mut s, .SaveLayout); return }
+        .Import => { pick(mut s, .OpenLayout); return }
+        .MatchAll => s.cfg.match_all()
+        .Snooze => s.cfg.snooze_until = if s.cfg.snooze_until > s.now.unix { 0u64 } else { s.now.unix + 3600u64 }
+        .ResetPlaces => {
+            s.cfg.x = s.work[0u64] + 40i64
+            s.cfg.y = s.work[1u64] + 40i64
+            s.cfg.order = []
+            for i in 0u64..pulse.config.CARDS { let l = s.cfg.look(pulse.config.Card.at(i)); l.placed = false; l.x = 0i64; l.y = 0i64; l.scale = 100u64; s.cfg.set_look(l) }
+        }
+        .CheckPlans => {
+            // Asking a provider more than twice a minute helps nobody.
+            if !s.busy[CODEX] && s.now.unix >= s.plans.codex_at + 30u64 { s.due[CODEX] = 0u64 }
+            if !s.busy[CLAUDE] && s.now.unix >= s.plans.claude_at + 30u64 { s.due[CLAUDE] = 0u64 }
+            return
+        }
+        .CompareNet => { s.compared = ["Testing…"]; s.asks.push(pulse.jobs.Job.Compare); return }
+        .Pin { letter } => { if s.cfg.pins.contains(letter) { s.cfg.pins.retain { o => o != letter } } else { s.cfg.pins.push(letter) }; s.page = 0u64 }
+        .Adapter { name } => { s.cfg.adapter = name.clone(); s.r.choice = name; s.r.last_index = 0u32; s.r.down.hist = []; s.r.up.hist = [] }
+        .CityText { text } => { s.city_text = text; return }
+        .FindCity => {
+            let text = s.city_text.trim()
+            if text.len() > 1u64 && text.len() <= 80u64 { s.searching = true; s.cities = []; s.asks.push(pulse.jobs.Job.Search { text: text.clone() }) }
+            return
+        }
+        .TakeCity { i } => {
+            if i < s.cities.len() {
+                s.cfg.city = s.cities[i].name.split(",")[0u64].clone()
+                s.cfg.lat = s.cities[i].lat
+                s.cfg.lon = s.cities[i].lon
+                s.cfg.weather = true
+                s.cities = []
+                s.city_text = ""
+                s.due[WEATHER] = 0u64
+            }
+        }
+        .AutoCity => { s.cfg.city = ""; s.place = pulse.parse.Place {}; s.place_until = 0u64; s.due[WEATHER] = 0u64 }
+        .Beat | .Glide | .Quit | .Press { .. } | .Drag | .Release | .Hover { .. } | .Leave | .WatchPop | .Peek | .OpenLog | .Menu { .. } | .Wheel { .. } | .Profile { .. } | .AtSignIn { .. } => return
+    }
+    s.restyle = true
+    s.dirty = true
+}
+
+/// One file window at a time.
+fn pick(mut s: State, what: pulse.jobs.Picking) {
+    if s.picking { return }
+    s.picking = true
+    s.asks.push(pulse.jobs.Job.Pick { what: what, list: match s.release { .Some(l) => l.clone(), .None => pulse.release.List {} } })
+}
+
+const PING: u64 = 0u64
+const HEALTH: u64 = 1u64
+const AI: u64 = 2u64
+const NAS: u64 = 3u64
+const CODEX: u64 = 4u64
+const CLAUDE: u64 = 5u64
+const ADDRESS: u64 = 6u64
+const WEATHER: u64 = 7u64
+const TOP: u64 = 8u64
+const WALL: u64 = 9u64
+const SENSORS: u64 = 10u64
+const COMPUTE: u64 = 11u64
+/// Devices 2 to 4 are the kinds 12 to 14; the first one is `NAS`.
+const DEVICES: u64 = 11u64
+
+/// Open in the details window or in the pop-up.
+fn State.shows(s: State, card: pulse.config.Card) -> bool {
+    if s.pop is .Some(p) && p.card == .Some(card) { return true }
+    s.details == .Some(card)
+}
+
+/// On the board now, or open.
+fn visible(s: State, card: pulse.config.Card) -> bool {
+    if s.shows(card) { return true }
+    s.cfg.board && !s.occupied && s.cfg.shows(card) && (s.cfg.free || s.cfg.layout != 3u64)
+}
+
+/// Hidden cards ask for nothing. Alerts keep plans, disks and NAS checked even when hidden.
+pub fn wanted(s: State, kind: u64) -> bool {
+    match kind {
+        0u64 => visible(s, .Quality)
+        1u64 => visible(s, .Health) || (s.cfg.alerts && s.cfg.disk_alert)
+        2u64 => s.cfg.ai && visible(s, .Ai)
+        3u64 | 12u64 | 13u64 | 14u64 => {
+            let slot = if kind == NAS { 0u64 } else { kind - DEVICES }
+            let d = s.cfg.device(slot)
+            d.on && d.ready() && (visible(s, pulse.config.device_card(slot)) || (s.cfg.alerts && d.alerts))
+        }
+        4u64 | 5u64 => !s.cfg.plan_private && (if kind == CODEX { s.cfg.codex } else { s.cfg.claude && s.cfg.claude_tested }) && (visible(s, .Plans) || (s.cfg.alerts && s.cfg.plan_alert > 0u64))
+        6u64 => s.cfg.public_ip && visible(s, .Network)
+        7u64 => s.cfg.weather && visible(s, .Clock)
+        8u64 => visible(s, .Top) || s.shows(.Cpu) || s.shows(.Memory)
+        9u64 => s.cfg.board && (s.cfg.uses(.Glass) || s.cfg.uses(.Frost))
+        10u64 => visible(s, .Sensors)
+        _ => visible(s, .Ai)
+    }
+}
+
+/// The jobs that should start now. Each kind runs at most once at a time.
+pub fn due_jobs(mut s: State) -> Vec<pulse.jobs.Job> {
+    let out: Vec<pulse.jobs.Job> = []
+    if s.demo { s.asks = []; return out }
+    let now = s.now.unix
+    for kind in 0u64..pulse.jobs.KINDS {
+        // A clock that was set back must not stop a card for hours.
+        if s.due[kind] > now + 3600u64 { s.due[kind] = now }
+        if s.busy[kind] || now < s.due[kind] || !wanted(s, kind) { continue }
+        s.busy[kind] = true
+        out.push(match kind {
+            0u64 => pulse.jobs.Job.Ping
+            1u64 => pulse.jobs.Job.Health { known: s.disks.clone(), listed: s.disks_listed, now: now }
+            2u64 => pulse.jobs.Job.Ai
+            3u64 | 12u64 | 13u64 | 14u64 => {
+                let slot = if kind == NAS { 0u64 } else { kind - DEVICES }
+                pulse.jobs.Job.Remote { slot: slot, device: s.cfg.device(slot), last: s.remotes[slot].last.clone(), system: s.remotes[slot].system, turn: s.remotes[slot].turn }
+            }
+            4u64 => pulse.jobs.Job.Codex
+            5u64 => pulse.jobs.Job.Claude { now: s.now }
+            6u64 => pulse.jobs.Job.Address
+            7u64 => pulse.jobs.Job.Weather { place: if !s.cfg.city.is_empty() { chosen_place(s) } else if now < s.place_until { s.place.clone() } else { pulse.parse.Place {} }, now: now }
+            8u64 => pulse.jobs.Job.Top { last: s.top_last.clone(), at: s.top_at, by: s.cfg.rank }
+            9u64 => pulse.jobs.Job.Wall { known: s.wall_key.clone() }
+            10u64 => pulse.jobs.Job.Sensors
+            _ => pulse.jobs.Job.Compute
+        })
+    }
+    for job in s.asks { out.push(job.clone()) }
+    s.asks = []
+    out
+}
+
+fn again(mut s: State, kind: u64, seconds: u64) {
+    s.busy[kind] = false
+    s.due[kind] = s.now.unix + seconds
+}
+
+fn note(mut s: State, title: str, text: str) {
+    if s.cfg.alerts && s.notes.len() < 20u64 { s.notes.push(pulse.alerts.Note { title: title.clone(), text: text.clone() }) }
+}
+
+/// The notification to show now. The others wait for the chosen spacing, the end of a snooze or of a full-screen program.
+pub fn next_note(mut s: State) -> Option<pulse.alerts.Note> {
+    let now = s.now.unix
+    if s.notes.is_empty() || now < s.cfg.snooze_until || (s.cfg.quiet && s.occupied) || (s.last_note <= now && now < s.last_note + s.cfg.spacing) { return .None }
+    s.last_note = now
+    try { .Some(s.notes.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// One line for the log when something stops working and one when it works again.
+fn track(mut s: State, name: str, ok: bool) {
+    if s.broken.contains(name) == !ok { return }
+    if ok { s.broken.retain { o => o != name } } else { s.broken.push(name.clone()) }
+    s.log.push("${pulse.parse.stamp(s.now.unix)}   $name   ${if ok { "works again" } else { "failed" }}")
+}
+
+/// The same limits as Nyx Pulse unless the owner chose others: sustained load, a lost network and a nearly full drive.
+pub fn watch_readings(mut s: State) {
+    let now = s.now.unix
+    let names: [str; 3] = ["CPU", "Memory", "VRAM"]
+    let values: [f64; 3] = [s.r.cpu.value, s.r.memory.value, s.r.vram.value]
+    let limits: [u64; 3] = [s.cfg.cpu_limit, s.cfg.ram_limit, s.cfg.vram_limit]
+    for i in 0u64..3u64 {
+        if s.holds[i].lasts(limits[i] > 0u64 && values[i] >= limits[i].to_f64(), 120u64, now) { note(mut s, names[i], "At ${limits[i]}% or higher for two minutes.") }
+    }
+    if s.holds[3u64].lasts(s.cfg.net_alert && s.r.adapter == "Not connected", 30u64, now) { note(mut s, "Network", "Offline for 30 seconds.") }
+    let full = ""
+    for d in s.r.drives { if d.used_percent() > 90.0 && d.free < 5368709120u64 { full = "$full ${d.letter}" } }
+    if s.holds[4u64].lasts(s.cfg.drive_alert && !full.is_empty(), 5u64, now) { note(mut s, "Drives", "Less than 5 GB free on$full.") }
+}
+
+fn tell_limits(mut s: State, who: str, list: Vec<pulse.slow.Quota>, fresh: bool) {
+    let now = s.now.unix
+    if fresh { for q in list { if q.read == now { pulse.history.keep_limit(mut s.limits, pulse.history.Limit { who: who.clone(), minutes: q.minutes, read: now, reset: q.reset, used: q.used }) } } }
+    if !s.cfg.alerts || s.cfg.plan_alert == 0u64 { return }
+    let new = pulse.alerts.limits(mut s.cfg.told, who, list, now, if s.cfg.plan_alert == 2u64 { 95u64 } else { 80u64 })
+    if new.len() > 0u64 { s.dirty = true }
+    for n in new { s.notes.push(n.clone()) }
+}
+
+/// Once a second: remembers the readings and counts traffic.
+pub fn remember(mut s: State) {
+    let now = s.now.unix
+    s.memory.add(now, [s.r.cpu.value, s.r.memory.value, s.r.gpu.value, s.r.vram.value, s.r.down.value, s.r.up.value])
+    let day = s.now.year * 10000u64 + s.now.month * 100u64 + s.now.day
+    s.traffic.add(day, s.r.total_down - s.counted_down, s.r.total_up - s.counted_up)
+    s.counted_down = s.r.total_down
+    s.counted_up = s.r.total_up
+    if s.beats % 15u64 == 1u64 { pulse.history.watch_drives(mut s.filling, s.r.drives, now) }
+    s.dimmed = s.cfg.dim && now > s.hovered + 45u64 && s.notes.is_empty()
+}
+
+/// Stores one result and decides when that kind of job runs again.
+pub fn finish(mut s: State, move done: pulse.jobs.Done) {
+    let now = s.now.unix
+    match move done {
+        .Ping { ms } => {
+            again(mut s, PING, 5u64)
+            s.quality.failed = ms < -1.5
+            if !s.quality.failed { s.quality.push(ms) }
+        }
+        .Health { card, known, listed } => {
+            again(mut s, HEALTH, 120u64)
+            s.health = card
+            track(mut s, "Disk health", !s.health.failed)
+            if !s.health.failed && s.disk_watch.see(s.health.warn) is .Broke && s.cfg.disk_alert { note(mut s, "Disk health", "${s.health.status}. ${s.health.foot}") }
+            s.disks = known
+            s.disks_listed = listed
+        }
+        .Ai { card } => {
+            again(mut s, AI, if s.cfg.saver { 30u64 } else { 10u64 })
+            s.ai = card
+        }
+        .Remote { slot, card, last, system, turn } => {
+            if turn != s.remotes[slot].turn || !s.cfg.device(slot).on { return }
+            let d = s.cfg.device(slot)
+            again(mut s, remote_kind(slot), d.seconds)
+            let name = s.cfg.title(pulse.config.device_card(slot))
+            // Two failures count as one outage only when they follow each other.
+            if now > s.remotes[slot].checked + 180u64 && !s.remotes[slot].watch.told { s.remotes[slot].watch = pulse.alerts.Watch {} }
+            let change = s.remotes[slot].watch.see(card.failed)
+            track(mut s, name, !card.failed)
+            if d.alerts && change is .Broke { note(mut s, name, "Unreachable on two consecutive checks.") }
+            if d.alerts && change is .Recovered { note(mut s, name, "Answers again.") }
+            s.remotes[slot].card = card
+            s.remotes[slot].last = last
+            s.remotes[slot].system = system
+            s.remotes[slot].checked = now
+        }
+        .Tested { what, ok, text, enable, spent } => {
+            s.testing[what] = false
+            s.told[what] = text
+            if what == pulse.jobs.T_CLAUDE {
+                if ok { s.cfg.claude_tested = true; s.due[CLAUDE] = 0u64 }
+                if spent { s.cfg.claude_tested = false }
+                if ok && enable { s.cfg.claude = true; s.cfg.reveal(.Plans); s.restyle = true }
+                s.dirty = true
+            }
+        }
+        .Picked { what, path, list, text } => {
+            s.picking = false
+            if path.is_empty() { return }
+            match what {
+                .List => {
+                    s.checked = text
+                    s.release = list
+                    if s.release is .Some(_) { pick(mut s, .Package) }
+                }
+                .Package => s.checked = "${s.checked}\n$text"
+                _ => s.file = .Some((what, path))
+            }
+        }
+        .Codex { limits } => {
+            if !s.cfg.codex { again(mut s, CODEX, 0u64); return }
+            match move limits {
+                .Some(fresh) => {
+                    s.plans.codex_failed = fresh.len() == 0u64
+                    s.plans.codex = pulse.slow.merge(s.plans.codex, fresh, now)
+                }
+                .None => { s.plans.codex_failed = true; s.plans.codex = pulse.slow.merge(s.plans.codex, [], now) }
+            }
+            s.plans.codex_at = now
+            tell_limits(mut s, "ChatGPT", s.plans.codex.clone(), !s.plans.codex_failed)
+            track(mut s, "ChatGPT limits", !s.plans.codex_failed)
+            again(mut s, CODEX, if s.plans.codex_failed { 120u64 } else { 300u64 })
+        }
+        .Claude { limits, spent } => {
+            if !s.cfg.claude { again(mut s, CLAUDE, 0u64); return }
+            if spent {
+                again(mut s, CLAUDE, 600u64)
+                s.cfg.claude_tested = false
+                s.plans.claude_failed = true
+                s.dirty = true
+                s.told[pulse.jobs.T_CLAUDE] = "Checks are paused: the client used a model turn to answer."
+                note(mut s, "Claude limits", "Checks are paused because the client used a model turn. Test it again in Settings, Connections.")
+                return
+            }
+            let got = limits is .Some(_)
+            match move limits {
+                .Some(fresh) => {
+                    // A reply without the five-hour window keeps the last one and asks again soon.
+                    s.plans.claude_failed = pulse.slow.find(fresh, 300u64, now) is .None
+                    s.plans.claude = pulse.slow.merge(s.plans.claude, fresh, now)
+                }
+                .None => { s.plans.claude_failed = true; s.plans.claude = pulse.slow.merge(s.plans.claude, [], now) }
+            }
+            s.plans.claude_at = now
+            tell_limits(mut s, "Claude", s.plans.claude.clone(), got)
+            track(mut s, "Claude limits", !s.plans.claude_failed)
+            again(mut s, CLAUDE, if s.plans.claude_failed { 120u64 } else { 600u64 })
+        }
+        .Address { text } => {
+            again(mut s, ADDRESS, if text.is_empty() { 60u64 } else { 300u64 })
+            s.address = if s.cfg.public_ip { text } else { "" }
+        }
+        .Weather { reading, place } => {
+            s.weather_failed = reading is .None
+            track(mut s, "Weather", !s.weather_failed)
+            again(mut s, WEATHER, if s.weather_failed { 120u64 } else { 900u64 })
+            if now >= s.place_until && !place.name.is_empty() && s.cfg.city.is_empty() { s.place_until = now + 21600u64 }
+            s.place = place
+            match move reading { .Some(w) => s.weather = w, .None => {} }
+        }
+        .Top { rows, cpu, memory, last, at } => {
+            // Processor time needs two looks, so the second one follows soon. Asking the graphics card costs more.
+            again(mut s, TOP, if s.top_at == 0u64 { 2u64 } else if s.cfg.saver { 15u64 } else if s.cfg.rank == pulse.native.BY_GPU { 10u64 } else { 5u64 })
+            s.top = rows
+            s.top_cpu = cpu
+            s.top_memory = memory
+            s.top_last = last
+            s.top_at = at
+        }
+        .Wall { wall, key } => {
+            again(mut s, WALL, 30u64)
+            s.wall_key = key
+            if wall is .Some(_) { s.wall = wall }
+        }
+        .Sensors { card } => {
+            // Without a sensor program there is nothing to ask for often.
+            again(mut s, SENSORS, if card.found { if s.cfg.saver { 90u64 } else { 30u64 } } else { 600u64 })
+            s.sensors = card
+        }
+        .Compute { rows } => { again(mut s, COMPUTE, if s.cfg.saver { 24u64 } else { 8u64 }); s.compute = rows }
+        .Search { places } => { s.searching = false; s.cities = places; if s.cities.is_empty() { s.cities = [pulse.parse.Place {}] } }
+        .Compare { lines } => s.compared = lines
+        .Links { lines } => s.links = lines
+        .Shown => {}
+        .Startup { on } => s.at_sign_in = on
+    }
+}
+
+/// A plain click on a card opens its details, and with Alt a meter's last minute opens in place.
+/// The page marker on the drives card turns the page.
+pub fn click(mut s: State, x: f32, y: f32, alt: bool) {
+    let .Some(slot) = s.card_at(x, y) else { return }
+    let inx = (x - slot.x) / slot.k
+    let iny = (y - slot.y) / slot.k
+    let card = if slot.face is .Focus { pulse.board.focus_meter(inx) } else { slot.card }
+    if alt && card.is_meter() && !s.cfg.free { s.open = if s.open == .Some(card) { .None } else { .Some(card) }; s.restyle = true; return }
+    if slot.face is .History { s.open = .None; s.restyle = true; return }
+    if card is .Drives && slot.face is .Full && iny < 42.0 && inx > 290.0 && s.r.drives.len() > 3u64 { s.page += 1u64 }
+    else if card is .Plans && slot.face is .Full && !s.cfg.plan_private && plan_click(mut s, inx, iny) { return }
+    else if card.device() is .Some(n) && !s.cfg.device(n).ready() { s.center = true; let _ = set(mut s, .Tab, CONNECT.to_i64()); open_device(mut s, n) }
+    else if pulse.pop.fits(card) { open_pop(mut s, .Some(card)) }
+    else { open_card(mut s, card) }
+}
+
+fn open_card(mut s: State, card: pulse.config.Card) {
+    s.pop = .None
+    s.details = .Some(card)
+    s.range = 0u64
+    s.links = []
+    hurry(mut s, card)
+}
+
+fn open_pop(mut s: State, card: Option<pulse.config.Card>) {
+    s.pops += 1u64
+    s.pop = .Some(pulse.pop.Pop { card: card, number: s.pops })
+    s.hint_text = ""
+    if card is .Some(c) { hurry(mut s, c) }
+}
+
+/// The busiest programs are read as soon as they are looked at.
+fn hurry(mut s: State, card: pulse.config.Card) {
+    if card is .Cpu | .Memory && !s.busy[TOP] { s.due[TOP] = 0u64 }
+}
+
+/// The dial buttons and the refresh button on the plan card. False when the click means the card itself.
+fn plan_click(mut s: State, x: f32, y: f32) -> bool {
+    if !s.cfg.codex && !s.cfg.claude { s.center = true; let _ = set(mut s, .Tab, CONNECT.to_i64()); return true }
+    if y < 42.0 && x >= 318.0 && x < 425.0 {
+        let l = s.cfg.look(.Plans)
+        l.design = 1i64 + ((x - 318.0) / 35.7).to_i64()
+        s.cfg.set_look(l)
+        s.dirty = true
+        return true
+    }
+    if y > 249.0 && x > 330.0 { change(mut s, Msg.CheckPlans); return true }
+    false
+}
+
+/// Moves of a few pixels are still a click.
+pub fn drag_started(g: Grab, px: i64, py: i64) -> bool {
+    let dx = px - g.px
+    let dy = py - g.py
+    g.moved || dx > 4i64 || dx < -4i64 || dy > 4i64 || dy < -4i64
+}
+
+/// Prints three samples so the numbers can be compared with Windows' own tools.
+priv fn print_readings() needs { pulse.win.Win, std.sys.Stdio, std.sys.Clock } {
+    let r = pulse.readings.Readings {}
+    r.start()
+    r.nv = pulse.gpu.open()
+    for _ in 0u64..3u64 {
+        r.sample()
+        pulse.gpu.sample(mut r)
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    std.sys.Stdio.eprintln("cpu ${pulse.readings.whole(r.cpu.value)}% ${r.cpu.detail}")
+    std.sys.Stdio.eprintln("memory ${pulse.readings.whole(r.memory.value)}% ${r.memory.detail}")
+    std.sys.Stdio.eprintln("gpu ${pulse.readings.whole(r.gpu.value)}% ${r.gpu.detail}")
+    std.sys.Stdio.eprintln("vram ${pulse.readings.whole(r.vram.value)}% ${r.vram.detail}")
+    std.sys.Stdio.eprintln("network ${r.adapter} down ${pulse.readings.size(r.down.value)}/s up ${pulse.readings.size(r.up.value)}/s")
+    std.sys.Stdio.eprintln("disk read ${pulse.readings.size(r.read_bytes)}/s write ${pulse.readings.size(r.write_bytes)}/s pages ${pulse.readings.whole(r.pages)}/s")
+    for d in r.drives {
+        std.sys.Stdio.eprintln("drive ${d.letter} ${pulse.readings.whole(d.used_percent())}% free ${pulse.readings.size(d.free.to_f64())}")
+    }
+}
+
+/// Applies what was chosen in the menu.
+fn choose(mut s: State, n: u64) -> bool {
+    match n {
+        1u64 => { s.center = true; if s.cfg.click_through { change(mut s, Msg.Flip { what: .Through }) } }
+        2u64 => change(mut s, Msg.Flip { what: .Through })
+        3u64 => change(mut s, Msg.Flip { what: .Locked })
+        4u64 => change(mut s, Msg.Flip { what: .Topmost })
+        5u64 => change(mut s, Msg.Snooze)
+        6u64 => change(mut s, Msg.Flip { what: .Free })
+        7u64 => change(mut s, Msg.Open { card: .Top })
+        8u64 => return false
+        9u64 => { change(mut s, Msg.CheckPlans); change(mut s, Msg.Open { card: .Plans }) }
+        10u64 => change(mut s, Msg.Flip { what: .Board })
+        11u64 => { if s.menu_card is .Some(c) { s.pick = card_number(c) }; s.tab = 2u64; s.center = true }
+        12u64 => if s.menu_card is .Some(c) { change(mut s, Msg.Toggle { card: c }) }
+        13u64 => { s.center = true; let _ = set(mut s, .Tab, CONNECT.to_i64()) }
+        14u64 => change(mut s, Msg.PickRelease)
+        15u64 => change(mut s, Msg.MatchAll)
+        16u64 => change(mut s, Msg.Pop { card: .None })
+        17u64 => change(mut s, Msg.Pop { card: .Some(.Drives) })
+        18u64 => change(mut s, Msg.Flip { what: .Bits })
+        19u64 => s.page += 1u64
+        _ => {
+            if n >= pulse.tray.METER { change(mut s, Msg.Pop { card: .Some(METERS[std.num.min(n - pulse.tray.METER, 5u64)]) }) }
+            else if n >= pulse.tray.DESIGN { if s.menu_card is .Some(c) { s.pick = card_number(c); change(mut s, Msg.Set { what: .CardDesign, n: (n - pulse.tray.DESIGN).to_i64() }) } }
+            else if n >= pulse.tray.PROFILE { change_profile(mut s, n - pulse.tray.PROFILE) }
+            else if n >= pulse.tray.LAYOUT { if s.cfg.free { change(mut s, Msg.Flip { what: .Free }) }; change(mut s, Msg.Set { what: .Layout, n: (n - pulse.tray.LAYOUT).to_i64() }) }
+            else if n >= pulse.tray.THEME { change(mut s, Msg.Set { what: .Theme, n: (n - pulse.tray.THEME).to_i64() }) }
+        }
+    }
+    true
+}
+
+pub fn card_number(c: pulse.config.Card) -> u64 {
+    for i in 0u64..pulse.config.CARDS { if pulse.config.Card.at(i) == c { return i } }
+    0u64
+}
+
+/// The files belong to the main loop, so a menu only leaves the wish here.
+fn change_profile(mut s: State, n: u64) { s.wish = .Some(n) }
+
+fn marks(s: State) -> pulse.tray.Marks {
+    pulse.tray.Marks {
+        through: s.cfg.click_through, locked: s.cfg.locked, topmost: s.cfg.topmost, snoozed: s.cfg.snooze_until > s.now.unix, free: s.cfg.free, board: s.cfg.board, one: s.cfg.tray_one, bits: s.cfg.bits
+        theme: s.cfg.theme, layout: s.cfg.layout, profile: s.cfg.profile
+        card: match s.menu_card { .Some(c) => .Some(card_number(c)), .None => .None }
+        design: match s.menu_card { .Some(c) => pulse.config.design_number(s.cfg, c), .None => 0u64 }
+    }
+}
+
+/// Saves the current look under its profile and loads the other one. Personal settings stay as they are.
+fn switch_profile(mut s: State, dir: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    if n >= pulse.config.PROFILES.len() || n == s.cfg.profile { return }
+    keep(s, dir, "profile-${s.cfg.profile}.json", s.cfg.shared())
+    let next = pulse.config.Config.cleaned(pulse.config.read("$dir\\", "profile-$n.json") ?? s.cfg.clone())
+    next.keep_private(s.cfg)
+    next.profile = n
+    s.cfg = next
+    s.open = .None
+    s.restyle = true
+    s.dirty = true
+}
+
+fn keep(s: State, dir: str, name: str, c: pulse.config.Config) needs { std.sys.Fs, std.sys.Stdio } {
+    try { pulse.config.save_as(dir, name, c)? } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("not saved: $path") }
+}
+
+fn write(dir: str, name: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir\\$name.new", text)?
+        std.sys.Fs.rename("$dir\\$name.new", "$dir\\$name")?
+    } catch { std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("not saved: $path") }
+}
+
+fn read(dir: str, name: str) -> str needs { std.sys.Fs } {
+    try { std.sys.Fs.read_text("$dir\\$name")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+}
+
+/// Turning a kind of history off also deletes what was saved of it.
+fn drop_memory(s: State, dir: str) needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    if !s.cfg.keep_history { names.push("history.csv"); names.push("limits.csv") }
+    if !s.cfg.keep_traffic { names.push("traffic.csv") }
+    for n in names { try { if std.sys.Fs.exists("$dir\\$n")? { std.sys.Fs.remove("$dir\\$n")? } } catch { std.sys.IoError { .. } => {} } }
+}
+
+/// Remembered readings, only for what the owner switched on.
+fn save_memory(s: State, dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    if s.cfg.keep_history { write(dir, "history.csv", s.memory.text()); write(dir, "limits.csv", pulse.history.limits_text(s.limits)) }
+    if s.cfg.keep_traffic { write(dir, "traffic.csv", s.traffic.text()) }
+}
+
+fn save_log(mut s: State, dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    for l in s.log { s.logged.push(l.clone()) }
+    s.log = []
+    if s.logged.len() > 400u64 { s.logged = s.logged.slice(s.logged.len() - 400u64, s.logged.len()) }
+    write(dir, "errors.log", std.text.join(s.logged, "\n"))
+}
+
+/// Opens or writes a layout file the owner chose. Neither way carries anything personal.
+fn use_file(mut s: State, what: pulse.jobs.Picking, path: str) needs { std.sys.Fs } {
+    if what is .SaveLayout {
+        s.said = try { std.sys.write_text(path, std.json.encode(s.cfg.shared()))?; "The layout is saved." } catch { std.sys.IoError { .. } => "The layout could not be saved there." }
+        return
+    }
+    let small = try { std.sys.Fs.stat(path)?.len <= 262144u64 } catch { std.sys.IoError { .. } => false }
+    match if small { pulse.config.read("", path) } else { Option<pulse.config.Config>.None } {
+        .Some(c) => { let next = pulse.config.Config.cleaned(c); next.keep_private(s.cfg); if !s.cfg.shows(.Quality) && next.shows(.Quality) { next.toggle(.Quality) }; s.cfg = next; s.open = .None; s.restyle = true; s.dirty = true; s.said = "The layout is loaded." }
+        .None => s.said = "This file is not a usable layout."
+    }
+}
+
+/// After connections moved into the encrypted file, no older copy of the settings may still hold them.
+fn scrub(s: State, dir: str) needs { std.sys.Fs, std.sys.Stdio } {
+    for _ in 0u64..2u64 { keep(s, dir, "settings.json", pulse.vault.bare(s.cfg)) }
+    for n in 0u64..pulse.config.PROFILES.len() {
+        let name = "profile-$n.json"
+        if pulse.config.read("$dir\\", name) is .Some(c) { let one = pulse.config.Config.cleaned(c).shared(); for _ in 0u64..2u64 { keep(s, dir, name, one) } }
+    }
+}
+
+/// Moves the group, one free card, or the marker for a card that changes places.
+fn drag(mut s: State, g: Grab, px: i64, py: i64) {
+    if s.cfg.locked || !drag_started(g, px, py) { return }
+    s.drag = .Some(Grab { moved: true, ..g })
+    let unit = s.unit()
+    if s.carry is .Some(_) {
+        s.target = match s.card_at(g.cx + (px - g.px).to_f32() / unit, g.cy + (py - g.py).to_f32() / unit) { .Some(t) => if s.carry == .Some(t.card) || t.face is .Focus { .None } else { .Some(t.card) }, .None => .None }
+        return
+    }
+    let x = (g.bx + px - g.px).to_f32() / unit
+    let y = (g.by + py - g.py).to_f32() / unit
+    let w = s.board_w
+    let h = s.board_h
+    let others: Vec<pulse.board.Slot> = []
+    if s.cfg.free {
+        let .Some(card) = g.card else { return }
+        for slot in pulse.board.free_slots(s.cfg, unit) { if slot.card == card { w = slot.w * slot.k; h = slot.h * slot.k } else { others.push(slot) } }
+    }
+    let area = ui.Rect.new(s.work[0u64].to_f32() / unit, s.work[1u64].to_f32() / unit, s.work[2u64].to_f32() / unit, s.work[3u64].to_f32() / unit)
+    let (nx, ny) = if s.cfg.snap { pulse.board.snap(x, y, w, h, others, area, s.cfg.gap.to_f32()) } else { (x, y) }
+    if s.cfg.free {
+        if g.card is .Some(card) {
+            let l = s.cfg.look(card)
+            l.placed = true
+            l.x = pixels(nx * unit)
+            l.y = pixels(ny * unit)
+            s.cfg.set_look(l)
+        }
+    } else {
+        s.cfg.x = pixels(nx * unit)
+        s.cfg.y = pixels(ny * unit)
+    }
+    s.dirty = true
+}
+
+/// The end of a drag or a click.
+pub fn drop(mut s: State) {
+    if s.carry is .Some(card) && s.target is .Some(t) { s.cfg.drop_on(card, t); s.dirty = true }
+    else if s.drag is .Some(g) && !g.moved { click(mut s, g.cx, g.cy, g.alt) }
+    if s.drag is .Some(g) && g.moved { s.restyle = true }
+    s.drag = .None
+    s.carry = .None
+    s.target = .None
+}
+
+fn pixels(x: f32) -> i64 { if x < 0.0 { (x - 0.5).to_i64() } else { (x + 0.5).to_i64() } }
+
+/// The rounded shape of every card in window pixels, for a window that must not catch clicks between free cards.
+fn shapes(s: State) -> Vec<(i32, i32, i32, i32, i32)> {
+    let out: Vec<(i32, i32, i32, i32, i32)> = []
+    if !s.cfg.free { return out }
+    let unit = s.unit()
+    for slot in s.places() {
+        let round = pulse.cards.Look.for_card(s, slot.card).p.radius * slot.k * unit * 2.0
+        out.push((pixels(slot.x * unit).to_i32(), pixels(slot.y * unit).to_i32(), pixels(slot.right() * unit).to_i32(), pixels(slot.bottom() * unit).to_i32(), pixels(round).to_i32()))
+    }
+    out
+}
+
+fn setup(mode: pulse.setup.Mode, me: str) -> u8 needs { std.sys.Host, std.Unsafe, pulse.win.Win, ui.WindowHost, std.tasks.Tasks, pulse.tray.Shell, pulse.win.Work } {
+    let plan = pulse.setup.plan(me)
+    if mode == pulse.setup.Mode.Install { return pulse.setup.put(plan) }
+    if mode == pulse.setup.Mode.Uninstall { return pulse.setup.uninstall(plan, false) }
+    let s = pulse.setup.State { plan: plan, removing: mode == pulse.setup.Mode.Remove }
+    pulse.setup.look(mut s)
+    let r = ui.app.Runner.open<ui.app.Main, pulse.setup.Msg>()
+    defer r.close()
+    while r.next(mut s, setup_shell, setup_draw, { mut s, move msg, mut cmds => if pulse.setup.act(mut s, move msg) { cmds.quit() } }) { }
+    0u8
+}
+
+fn setup_shell(s: pulse.setup.State, mut sh: ui.app.Shell<ui.app.Main, pulse.setup.Msg>) {
+    sh.window_with(ui.app.MAIN, "Pulse Blood Setup", ui.app.WindowSpec { kind: .Standard { initial_size: ui.Size { w: pulse.setup.W, h: pulse.setup.H } }, capacity: 512u64 })
+    sh.on_close(pulse.setup.Msg.Close)
+    if !s.dressed { sh.every("icon", std.time.millis(100), pulse.setup.Msg.Dress) }
+}
+
+fn setup_draw(_id: ui.app.Main, s: pulse.setup.State, mut v: ui.View<pulse.setup.Msg>) { pulse.setup.draw(mut v, s) }
+
+/// Tests pass their own folder, so they never touch the owner's settings.
+fn home(args: Vec<str>) -> str needs { std.sys.Host } { if args.len() > 1u64 && args[0u64] == "--home" { args[1u64].clone() } else { pulse.config.folder() } }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { std.Unsafe } {
+            provide { pulse.win.Win } {
+                let args = std.os.args()
+                if args.len() > 1u64 && args[0u64] == "--icons" { return try { std.sys.Fs.write(args[1u64], icons(36u64))?; 0u8 } catch { std.sys.IoError { .. } => 1u8 } }
+                if args.len() > 0u64 && args[0u64] == "--readings" {
+                    print_readings()
+                    return 0u8
+                }
+                let me = std.sys.Process.self_path() ?? ""
+                if args.len() > 1u64 && args[0u64] == "--guard" { provide { pulse.win.Work } { pulse.guard.watch(me, args, home(args.slice(2u64, args.len()))) }; return 0u8 }
+                let dir = home(args)
+                let mode = pulse.setup.mode(me, args)
+                if mode != pulse.setup.Mode.Board { provide { ui.WindowHost, std.tasks.PoolTasks, pulse.tray.Shell, pulse.win.Work } { return setup(mode, me) } }
+                let signal = pulse.desktop.signal()
+                let farewell = pulse.desktop.farewell()
+                let first = pulse.desktop.only_copy()
+                // After a crash the ended copy can take a moment to leave.
+                if !first && args.contains("--restarted") { for _ in 0u64..60u64 { std.sys.Clock.sleep(std.time.millis(250)); first = pulse.desktop.only_copy(); if first { break } } }
+                if !first {
+                    let _ = pulse.win.Win.set_event(signal)
+                    return 0u8
+                }
+                let paths = pulse.jobs.paths()
+                let program = std.sys.Process.self_path() ?? ""
+                provide { ui.WindowHost, std.tasks.PoolTasks, pulse.win.Work, pulse.wall.Picture, pulse.tray.Shell, pulse.vault.Seal } {
+                    let todo = std.sync.Channel.new<pulse.jobs.Job>(32u64)
+                    let done = std.sync.Channel.new<pulse.jobs.Done>(32u64)
+                    scope {
+                    let one = fork { pulse.jobs.worker(paths, todo, done) }
+                    let two = fork { pulse.jobs.worker(paths, todo, done) }
+                    let three = fork { pulse.jobs.worker(paths, todo, done) }
+                    let four = fork { pulse.jobs.worker(paths, todo, done) }
+                    let five = fork { pulse.jobs.worker(paths, todo, done) }
+                    let six = fork { pulse.jobs.worker(paths, todo, done) }
+                    let r = ui.app.Runner.open<WinId, Msg>()
+                    defer r.close()
+                    r.set_quit_policy(.Explicit)
+                    let s = State { cfg: if args.contains("--demo") && !args.contains("--home") { pulse.config.Config {} } else { pulse.config.first(dir, program) } }
+                    let crash = pulse.guard.reason(dir)
+                    if !crash.is_empty() { s.log.push("${pulse.parse.stamp(pulse.desktop.now().unix)}   Pulse Blood   stopped: $crash"); pulse.guard.forget(dir) }
+                    if !args.contains("--demo") { pulse.guard.listen(dir); pulse.guard.begin(program, args) }
+                    let blank = pulse.vault.mark(pulse.config.Config {})
+                    let found = pulse.vault.load(dir, mut s.cfg)
+                    s.locked_out = found is .Broken
+                    // What the encrypted file holds. It is written again only when a connection changes.
+                    let stored = if found is .Missing { blank.clone() } else { pulse.vault.mark(s.cfg) }
+                    if found is .Missing && pulse.vault.mark(s.cfg) != blank && pulse.vault.save(dir, s.cfg) { stored = pulse.vault.mark(s.cfg); scrub(s, dir) }
+                    let slept: u64 = 0u64
+                    let testing = args.len() > 2u64 && args[2u64] == "--note"
+                    let demo = args.contains("--demo")
+                    if testing { change(mut s, Msg.TestNote) }
+                    s.now = pulse.desktop.now()
+                    s.hovered = s.now.unix
+                    if s.cfg.keep_history { s.memory.restore(read(dir, "history.csv"), s.now.unix); s.limits = pulse.history.limits_from(read(dir, "limits.csv"), s.now.unix) }
+                    if s.cfg.keep_traffic { s.traffic = pulse.history.traffic_from(read(dir, "traffic.csv")) }
+                    for l in read(dir, "errors.log").split("\n") { if !l.trim().is_empty() { s.logged.push(l.clone()) } }
+                    s.asks.push(pulse.jobs.Job.Startup { change: .None, program: program.clone() })
+                    s.r.choice = s.cfg.adapter.clone()
+                    s.r.start()
+                    s.r.nv = pulse.gpu.open()
+                    s.r.sample()
+                    pulse.gpu.sample(mut s.r)
+                    if demo { s = State { cfg: s.cfg.clone() }; pulse.demo.start(mut s); s.hovered = s.now.unix }
+                    s.dpi = std.num.clamp(pulse.win.Win.dpi().to_f32() / 96.0, 0.5, 5.0)
+                    look_at_screens(mut s)
+                    s.measure()
+                    let tray = pulse.tray.open()
+                    defer tray.close()
+                    let bubble = pulse.tip.Tip {}
+                    // The details windows that already have the drop as their icon.
+                    let dressed = ""
+                    defer bubble.close()
+                    let processors = std.num.min(std.tasks.Tasks.width(), 64u64)
+                    let face: u64 = 0u64
+                    let shown = false
+                    while r.next(mut s, shell, draw, { mut s, move msg, mut cmds =>
+                        match move msg {
+                            .Beat => {
+                                s.tick = true
+                                s.beats += 1u64
+                                if !demo { s.now = pulse.desktop.now() }
+                                let before = s.beat_ms
+                                s.beat_ms = pulse.win.Win.ticks()
+                                // One clock counts sleep and the other does not, so the difference grows only while the PC sleeps.
+                                let awake: u64 = 0u64
+                                if pulse.win.Win.awake(mut awake) != 0i32 {
+                                    let gap = s.beat_ms - std.num.min(awake / 10000u64, s.beat_ms)
+                                    if !demo && before != 0u64 && (gap > slept + 3000u64 || s.beat_ms > before + 90000u64) { woke(mut s) }
+                                    slept = gap
+                                }
+                                s.glide = if s.cfg.smooth && !s.cfg.saver { 0.02 } else { 0.0 }
+                                if demo { pulse.demo.step(mut s) }
+                                else {
+                                    s.r.want_cores = if s.shows(.Cpu) { processors } else { 0u64 }
+                                    s.r.sample()
+                                    if !s.cfg.saver || s.beats % 3u64 == 0u64 { pulse.gpu.sample(mut s.r) }
+                                    remember(mut s)
+                                    watch_readings(mut s)
+                                }
+                                if s.beats % 5u64 == 0u64 || s.gaming {
+                                    let front = pulse.desktop.front()
+                                    s.occupied = front >= 2i32 && front <= 4i32
+                                    s.gaming = s.cfg.game && !demo && front == 3i32
+                                    s.contrast = pulse.desktop.contrast()
+                                    s.animated = pulse.desktop.animated()
+                                    look_at_screens(mut s)
+                                }
+                                rest_on_card(mut s)
+                                while done.try_recv() is .Ok(result) { finish(mut s, result) }
+                                if pulse.desktop.asked(farewell) { cmds.quit() }
+                                if !s.center { s.dressed = false } else if !s.dressed { s.dressed = pulse.tray.wear_icon("Pulse Blood Settings") }
+                                let named = if s.details is .Some(c) { "Pulse Blood - ${pulse.details.title(s.cfg, c)}" } else { "" }
+                                if named != dressed { if named.is_empty() || pulse.tray.wear_icon(named) { dressed = named } }
+                                if pulse.desktop.asked(signal) {
+                                    s.center = true
+                                    if s.cfg.click_through { change(mut s, Msg.Flip { what: .Through }) }
+                                }
+                                let n = tray.chosen()
+                                if n > 0u64 && !choose(mut s, n) { cmds.quit() }
+                                for job in due_jobs(mut s) { let _ = todo.try_send(job.clone()) }
+                                if !demo && s.beats % 300u64 == 0u64 { save_memory(s, dir) }
+                                if !demo && s.log.len() > 0u64 { save_log(mut s, dir) }
+                                if !demo && s.center && s.beats % 5u64 == 0u64 { s.adapters = pulse.readings.adapters() }
+                            }
+                            .Glide => s.glide = std.num.clamp((pulse.win.Win.ticks() - s.beat_ms).to_f32() / 1000.0, 0.02, 1.0)
+                            .Peek => rest_on_card(mut s)
+                            .OpenLog => if !demo { save_log(mut s, dir); s.asks.push(pulse.jobs.Job.Show { program: "notepad.exe", args: "\"$dir\\errors.log\"" }) }
+                            .Hover { x, y } => { s.hovered = s.now.unix; s.dimmed = false; point_at(mut s, x, y) }
+                            .Leave => s.hot = .None
+                            .WatchPop => if s.pop is .Some(now) {
+                                let p = now
+                                if !p.placed { p.placed = pulse.pop.put(p); s.pop = .Some(p) }
+                                else if pulse.pop.left(mut p) { s.pop = .None } else { s.pop = .Some(p) }
+                            }
+                            .Quit => cmds.quit()
+                            // A window without focus gets no key messages, so Windows is asked directly.
+                            .Wheel { larger, x, y } => {
+                                if pulse.win.Win.key(0x11i32) < 0i16 {
+                                    if s.cfg.free { if s.card_at(x, y) is .Some(slot) { zoom_card(mut s, slot.card, larger) } } else { change(mut s, Msg.Zoom { larger: larger }) }
+                                }
+                            }
+                            .Menu { x, y } => {
+                                let n = tray.chosen()
+                                if n > 0u64 { if !choose(mut s, n) { cmds.quit() } }
+                                else {
+                                    s.menu_card = match s.card_at(x, y) { .Some(slot) => .Some(if slot.face is .Focus { pulse.board.focus_meter(x) } else { slot.card }), .None => .None }
+                                    tray.name(match s.menu_card { .Some(c) => s.cfg.title(c), .None => "" })
+                                    tray.open_menu(marks(s))
+                                }
+                            }
+                            .Press { x, y } => {
+                                let (px, py) = pulse.desktop.cursor()
+                                let g = Grab { px: px, py: py, bx: s.cfg.x, by: s.cfg.y, cx: x, cy: y, alt: pulse.win.Win.key(0x12i32) < 0i16 }
+                                let slot = s.card_at(x, y)
+                                s.carry = .None
+                                s.target = .None
+                                if slot is .Some(at) {
+                                    if s.cfg.free {
+                                        g.card = .Some(at.card)
+                                        g.bx = pixels(at.x * s.unit()) + s.desk[0u64]
+                                        g.by = pixels(at.y * s.unit()) + s.desk[1u64]
+                                    } else if pulse.win.Win.key(0x10i32) < 0i16 && !s.cfg.locked && !(at.face is .Focus | .History) { s.carry = .Some(at.card) }
+                                }
+                                if !s.cfg.free { if pulse.desktop.position(pulse.desktop.find()) is .Some(at) { g.bx = at.0; g.by = at.1 } }
+                                s.drag = .Some(g)
+                            }
+                            .Drag => {
+                                // Windows does not always report the release. Once the board no longer owns the mouse, the drag is over.
+                                if s.drag is .Some(_) && !pulse.desktop.holding() { drop(mut s) }
+                                if s.drag is .Some(g) {
+                                    let (px, py) = pulse.desktop.cursor()
+                                    let started = drag_started(g, px, py)
+                                    drag(mut s, g, px, py)
+                                    if started && !s.cfg.locked && s.carry is .None {
+                                        if !s.cfg.free { pulse.desktop.move_to(pulse.desktop.find(), s.cfg.x, s.cfg.y) }
+                                        else if !g.moved { pulse.desktop.cut(pulse.desktop.find(), []) }
+                                    }
+                                }
+                            }
+                            .Release => drop(mut s)
+                            .Profile { n } => if !demo { switch_profile(mut s, dir, n) }
+                            .AtSignIn { on } => if !demo { s.asks.push(pulse.jobs.Job.Startup { change: .Some(on), program: program.clone() }) }
+                            .Snooze => change(mut s, Msg.Snooze)
+                            other => change(mut s, other)
+                        }
+                        if s.wish is .Some(n) && !demo { s.wish = .None; switch_profile(mut s, dir, n) }
+                        if s.file is .Some(_) { let chosen = s.file.take(); if chosen is .Some(f) { let (what, path) = f; use_file(mut s, what, path) } }
+                        if s.forgot && !demo { s.forgot = false; drop_memory(s, dir); if s.cfg.keep_history { write(dir, "limits.csv", pulse.history.limits_text(s.limits)) } }
+                        if s.pop is .Some(p) && p.at is .None { s.pop = .Some(pulse.pop.Pop { at: .Some(pulse.desktop.cursor()), ..p }) }
+                        s.measure()
+                    }) {
+                        if s.pop is .Some(p) && !p.placed && pulse.pop.put(p) { s.pop = .Some(pulse.pop.Pop { placed: true, ..p }) }
+                        if s.hint is .Some(at) && !s.hint_text.is_empty() { if !bubble.shown { bubble.show(s.hint_text, at.0, at.1) } } else { bubble.hide() }
+                        if s.tick {
+                            s.tick = false
+                            // The drop is there when it is wanted, and always when no other icon leads to the menu.
+                            let drop = s.cfg.tray_one || s.cfg.tray_drop || !tray.metered()
+                            if s.now.second % 5u64 == 0u64 || drop != tray.shown { tray.show(tip(s), drop); tray.mark(pulse.tray.Marks { card: .None, ..marks(s) }) }
+                            if s.beats % 60u64 == 0u64 { tray.refresh() }
+                            if s.beats % 2u64 == 0u64 || s.beats < 2u64 {
+                                for i in 0u64..6u64 { let (on, face, words) = meter_icon(s, i); tray.meter(i, on, face, words) }
+                            }
+                            if next_note(mut s) is .Some(n) {
+                                let accepted = tray.tell(n)
+                                if testing { std.sys.Stdio.eprintln("notification accepted by Windows: $accepted") }
+                            }
+                        }
+                        if s.cfg.board && !shown { s.restyle = true; s.image = ui.ImageId.none(); s.wall_key = ""; s.due[WALL] = 0u64 }
+                        shown = s.cfg.board
+                        if s.wall is .Some(w) {
+                            let old = s.image
+                            let made = ui.ImageId.none()
+                            let size: (f32, f32) = (w.w.to_f32(), w.h.to_f32())
+                            let _ = r.with_window(WinId.Board) { mut window =>
+                                if !old.is_none() { window.release_image(old) }
+                                if size.0 > 0.0 { made = window.upload_image(w.rgba, w.w, w.h) }
+                            }
+                            s.image = made
+                            s.picture_w = size.0
+                            s.picture_h = size.1
+                            s.wall = .None
+                            s.measure()
+                            r.invalidate(WinId.Board)
+                        }
+                        let ready = s.cfg.board && pulse.desktop.find() != 0u64
+                        // A board that was hidden is made again a moment later. Until then there is nothing to place.
+                        s.waiting = s.cfg.board && !ready
+                        if s.restyle && ready && s.drag is .None {
+                            s.restyle = false
+                            if face != s.cfg.face {
+                                face = s.cfg.face
+                                let family = ["Segoe UI", "Bahnschrift", "Cascadia Mono"][face]
+                                r.font(ui.FACE_REGULAR, family)
+                                r.font(ui.FACE_SEMIBOLD, if face == 0u64 { "Segoe UI Semibold" } else { family })
+                            }
+                            let scale = s.cfg.scale * 10u64
+                            let _ = r.with_window(WinId.Board) { mut w => { let _ = w.set_ui_scale(scale) } }
+                            let window = pulse.desktop.find()
+                            pulse.desktop.apply(window, s.cfg.topmost, s.cfg.click_through)
+                            if s.cfg.free { pulse.desktop.move_to(window, s.desk[0u64], s.desk[1u64]) } else { pulse.desktop.move_to(window, s.cfg.x, s.cfg.y) }
+                            pulse.desktop.cut(window, shapes(s))
+                            s.measure()
+                            r.invalidate(WinId.Board)
+                        }
+                        if s.dirty && s.drag is .None {
+                            s.dirty = false
+                            if demo { continue }
+                            let now = pulse.vault.mark(s.cfg)
+                            if now != stored {
+                                let safe = pulse.vault.save(dir, s.cfg)
+                                if safe { stored = now.clone(); s.locked_out = false }
+                                track(mut s, "Saving the connections", safe)
+                            }
+                            // Connections that cannot be protected are never written in the open.
+                            keep(s, dir, "settings.json", pulse.vault.bare(s.cfg))
+                        }
+                    }
+                    if !demo { save_memory(s, dir); if s.log.len() > 0u64 { save_log(mut s, dir) } }
+                    pulse.tray.close_choosers()
+                    std.tasks.scope_token().cancel()
+                    todo.close()
+                    done.close()
+                    one.join_ok()
+                    two.join_ok()
+                    three.join_ok()
+                    four.join_ok()
+                    five.join_ok()
+                    six.join_ok()
+                    }
+                    todo.release()
+                    done.release()
+                    0u8
+                }
+            }
+        }
+    }
+}
+
+fn look_at_screens(mut s: State) needs { pulse.win.Win } {
+    let desk = pulse.desktop.whole()
+    let work = pulse.desktop.work()
+    if desk != s.desk || work != s.work { s.restyle = true }
+    s.desk = desk
+    s.work = work
+    s.screen = [pulse.win.Win.metric(0i32).to_i64(), pulse.win.Win.metric(1i32).to_i64()]
+}
+
+fn zoom_card(mut s: State, card: pulse.config.Card, larger: bool) {
+    let l = s.cfg.look(card)
+    l.scale = if larger { std.num.min(l.scale + 5u64, 200u64) } else { std.num.max(l.scale - 5u64, 50u64) }
+    s.cfg.set_look(l)
+    s.restyle = true
+    s.dirty = true
+}
+
+/// The cards behind the tray meters, in their order.
+pub const METERS: [pulse.config.Card; 6] = [.Cpu, .Memory, .Network, .Gpu, .Vram, .Drives]
+
+/// Whether a tray meter is wanted, how it looks and what its text says.
+pub fn meter_icon(s: State, i: u64) -> (bool, pulse.tray.Face, str) {
+    let c = s.cfg
+    let on = [c.tray_cpu, c.tray_ram, c.tray_net, c.tray_gpu, c.tray_vram, c.tray_drives][i] && !c.tray_one
+    let face = pulse.tray.Face { color: pulse.art.accent_rgb(c.theme_of(), c.tint, i), ground: if c.theme_of() is .Blood { 0x1C0A0Eu32 } else { 0x111522u32 } }
+    // White figures need a color that stands out, also in the themes with one pale color.
+    let words = match METERS[i] {
+        .Network => { face.sign = .Arrows; "Network   ↓ ${pulse.readings.speed(s.r.down.value, c.bits)}   ↑ ${pulse.readings.speed(s.r.up.value, c.bits)}" }
+        .Drives => {
+            face.sign = .Drive
+            let most: f64 = -1.0
+            let which = "No drives"
+            for d in s.r.drives { if d.used_percent() > most { most = d.used_percent(); which = "fullest ${d.letter} ${pulse.readings.whole(most)}% used" } }
+            "Drives   $which"
+        }
+        other => { face.value = s.meter(other).value; "${other.label()}   ${pulse.readings.whole(face.value)}${if face.value < 0.0 { "" } else { "%" }}" }
+    }
+    (on, face, words)
+}
+
+/// The six tray meters of the demo over some seconds, for the pictures of the documentation: for each one its pixels,
+/// the length of its text and the text.
+fn icons(seconds: u64) -> Vec<u8> {
+    let s = State {}
+    pulse.demo.start(mut s)
+    let out: Vec<u8> = []
+    for n in 0u64..seconds {
+        s.beats = n
+        pulse.demo.step(mut s)
+        for i in 0u64..6u64 {
+            let (_, face, words) = meter_icon(s, i)
+            for b in pulse.tray.meter_picture(face) { out.push(b) }
+            let text = std.bytes.of_str(words)
+            out.push(text.len().to_u8())
+            for b in text { out.push(b) }
+        }
+    }
+    out
+}
+
+/// Remembers the card under the pointer, which is drawn a little brighter.
+pub fn point_at(mut s: State, x: f32, y: f32) {
+    if s.card_at(x, y) is .Some(slot) { s.hot = .Some(slot.card); s.hot_x = (x - slot.x) / slot.k; s.hot_y = (y - slot.y) / slot.k } else { s.hot = .None }
+}
+
+/// Opens the hover text when the pointer has rested on a card for a second, and closes it when the pointer moves on.
+fn rest_on_card(mut s: State) needs { pulse.win.Win } {
+    let at = pulse.desktop.cursor()
+    if s.hint is .Some(h) {
+        let dx = at.0 - h.0
+        let dy = at.1 - h.1
+        if s.drag is .Some(_) || dx > 6i64 || dx < -6i64 || dy > 6i64 || dy < -6i64 || !s.cfg.board { s.hint = .None; s.hint_text = "" }
+        // After twelve seconds the text goes, but the place is remembered, so it does not come straight back.
+        else if s.now.unix > s.hinted + 12u64 { s.hint_text = "" }
+        s.rest = [at.0, at.1]
+        return
+    }
+    // Windows does not always tell the board that the pointer went to another window.
+    if s.hot is .Some(_) && pulse.desktop.under(at.0, at.1) != pulse.desktop.find() { s.hot = .None }
+    let still = at.0 == s.rest[0u64] && at.1 == s.rest[1u64]
+    s.rest = [at.0, at.1]
+    if !still || s.demo || !s.cfg.board || s.drag is .Some(_) || s.pop is .Some(_) { return }
+    let window = pulse.desktop.find()
+    if window == 0u64 || pulse.desktop.under(at.0, at.1) != window { return }
+    let .Some(corner) = pulse.desktop.position(window) else { return }
+    let .Some(slot) = s.card_at((at.0 - corner.0).to_f32() / s.unit(), (at.1 - corner.1).to_f32() / s.unit()) else { return }
+    let x = (at.0 - corner.0).to_f32() / s.unit() - slot.x
+    s.hint = .Some(at)
+    s.hinted = s.now.unix
+    s.hint_text = pulse.tip.words(s, if slot.face is .Focus { pulse.board.focus_meter(x / slot.k) } else { slot.card })
+}
+
+/// The text over the tray icon.
+fn tip(s: State) -> str { "Pulse Blood   CPU ${pulse.readings.whole(s.r.cpu.value)}%   RAM ${pulse.readings.whole(s.r.memory.value)}%   GPU ${pulse.readings.whole(s.r.gpu.value)}%" }
+
+test "changes mark the settings for saving" {
+    let s = State {}
+    change(mut s, Msg.Set { what: .Theme, n: 1i64 })
+    assert s.cfg.theme == 1u64 && s.dirty
+    s.dirty = false
+    change(mut s, Msg.OpenCenter)
+    assert s.center && !s.dirty
+    for _ in 0u64..60u64 { change(mut s, Msg.Zoom { larger: true }) }
+    assert s.cfg.scale == 200u64
+    for _ in 0u64..60u64 { change(mut s, Msg.Zoom { larger: false }) }
+    assert s.cfg.scale == 50u64
+}
+
+test "a small movement is a click, a larger one is a drag" {
+    let g = Grab { px: 100i64, py: 100i64, bx: 0i64, by: 0i64, cx: 0.0, cy: 0.0 }
+    assert !drag_started(g, 103i64, 98i64)
+    assert drag_started(g, 110i64, 100i64)
+    assert drag_started(Grab { moved: true, ..g }, 100i64, 100i64)
+}
+
+test "jobs run one at a time and only for cards that are shown" {
+    let s = State {}
+    s.now.unix = 100000u64
+    // Only disk health, which stays on this PC. A new user has allowed nothing else.
+    assert due_jobs(mut s).len() == 1u64
+    s.cfg.toggle(.Quality)
+    assert due_jobs(mut s).len() == 1u64
+    assert due_jobs(mut s).len() == 0u64
+    finish(mut s, pulse.jobs.Done.Ping { ms: 12.0 })
+    assert s.quality.last() == 12.0
+    assert due_jobs(mut s).len() == 0u64
+    s.now.unix += 5u64
+    assert due_jobs(mut s).len() == 1u64
+    s.cfg.alerts = false
+    for card in s.cfg.cards() { if s.cfg.shows(card) { s.cfg.toggle(card) } }
+    let quiet = State { cfg: s.cfg.clone() }
+    quiet.now.unix = 100000u64
+    assert due_jobs(mut quiet).len() == 0u64
+}
+
+test "a Claude reply without the five-hour limit keeps the last one and asks again in two minutes" {
+    let s = State {}
+    s.cfg.claude = true
+    s.now.unix = 1000u64
+    finish(mut s, pulse.jobs.Done.Claude { spent: false, limits: .Some([pulse.slow.Quota { minutes: 300u64, used: 40.0, reset: 9000u64 }, pulse.slow.Quota { minutes: 10080u64, used: 5.0, reset: 90000u64 }]) })
+    assert !s.plans.claude_failed && s.due[5u64] == 1600u64
+    s.now.unix = 1600u64
+    finish(mut s, pulse.jobs.Done.Claude { spent: false, limits: .Some([pulse.slow.Quota { minutes: 10080u64, used: 6.0, reset: 90000u64 }]) })
+    assert s.plans.claude_failed && s.due[5u64] == 1720u64
+    assert pulse.slow.find(s.plans.claude, 300u64, 1600u64) is .Some(_)
+    finish(mut s, pulse.jobs.Done.Claude { spent: false, limits: .None })
+    assert s.plans.claude.len() == 2u64
+}
+
+test "load alerts respect the alert switch" {
+    let s = State {}
+    s.now.unix = 1000u64
+    s.r.cpu.set(99.0, "")
+    watch_readings(mut s)
+    s.now.unix = 1200u64
+    watch_readings(mut s)
+    assert s.notes.len() == 1u64
+    let q = State {}
+    q.cfg.alerts = false
+    q.now.unix = 1000u64
+    q.r.cpu.set(99.0, "")
+    watch_readings(mut q)
+    q.now.unix = 1200u64
+    watch_readings(mut q)
+    assert q.notes.len() == 0u64
+}
+
+test "notifications keep their distance and wait for a snooze or a full-screen program" {
+    let s = State {}
+    s.now.unix = 10000u64
+    note(mut s, "a", "")
+    note(mut s, "b", "")
+    assert next_note(mut s) is .Some(_)
+    assert next_note(mut s) is .None
+    s.now.unix += 10u64
+    s.occupied = true
+    assert next_note(mut s) is .None
+    s.occupied = false
+    change(mut s, Msg.Snooze)
+    assert next_note(mut s) is .None
+    s.now.unix += 3601u64
+    assert next_note(mut s) is .Some(_)
+    assert s.notes.is_empty()
+}
+
+test "cards stay where they are when they are set free" {
+    let s = State {}
+    let before = s.places()
+    change(mut s, Msg.Flip { what: .Free })
+    let after = s.places()
+    assert before.len() == after.len()
+    for i in 0u64..before.len() {
+        let dx = after[i].x * s.unit() - before[i].x * s.unit() - 40.0
+        let dy = after[i].y * s.unit() - before[i].y * s.unit() - 40.0
+        assert dx < 1.5 && dx > -1.5 && dy < 1.5 && dy > -1.5
+    }
+    s.measure()
+    assert s.board_w == 2400.0
+    assert shapes(s).len() == after.len()
+    change(mut s, Msg.Flip { what: .Free })
+    assert shapes(s).is_empty()
+}
+
+test "Alt and a click open one meter in place" {
+    let s = State {}
+    let y = pulse.board.slots(s.cfg, 442.0, .None)[1u64].y + 10.0
+    click(mut s, 20.0, y, true)
+    assert s.open == .Some(.Cpu) && s.details is .None
+    click(mut s, 20.0, y, true)
+    assert s.open is .None
+    click(mut s, 20.0, y, false)
+    assert s.shows(.Cpu) && s.details is .None
+}
+
+test "every menu line does what it says" {
+    let s = State {}
+    s.menu_card = .Some(.Gpu)
+    assert choose(mut s, pulse.tray.THEME + 5u64) && s.cfg.theme == 5u64
+    assert choose(mut s, pulse.tray.LAYOUT + 1u64) && s.cfg.layout == 1u64
+    assert choose(mut s, pulse.tray.DESIGN + 4u64) && s.cfg.design_for(.Gpu) is .Strip && s.cfg.design_for(.Cpu) is .Speedometer
+    assert choose(mut s, pulse.tray.PROFILE + 2u64) && s.wish == .Some(2u64)
+    let bits = s.cfg.bits
+    assert choose(mut s, pulse.tray.UNITS) && s.cfg.bits != bits && choose(mut s, pulse.tray.NEXT) && s.page == 1u64
+    assert choose(mut s, pulse.tray.HIDE) && !s.cfg.shows(.Gpu)
+    assert choose(mut s, pulse.tray.CARD) && s.center && s.picked() is .Gpu
+    assert !choose(mut s, pulse.tray.QUIT)
+}
+
+test "failures are logged once until they end" {
+    let s = State {}
+    s.now.unix = 1000u64
+    for ok in [false, false, true, true, false] { track(mut s, "Weather", ok) }
+    assert s.log.len() == 3u64 && s.log[0u64].contains("1970-01-01 00:16:40")
+}
+
+test "the group snaps to the screen, one free card to its neighbour, and Shift swaps places" {
+    let s = State {}
+    s.cfg.scale = 100u64
+    s.cfg.gap = 12u64
+    s.measure()
+    let g = Grab { px: 500i64, py: 500i64, bx: 40i64, by: 40i64, cx: 10.0, cy: 10.0 }
+    drag(mut s, g, 501i64, 501i64)
+    assert s.cfg.x == 40i64 && !s.dirty
+    drag(mut s, g, 480i64, 700i64)
+    assert s.cfg.x == 12i64 && s.cfg.y == 240i64 && s.dirty
+    s.cfg.locked = true
+    drag(mut s, g, 900i64, 900i64)
+    assert s.cfg.x == 12i64
+    s.cfg.locked = false
+    // Card order: Clock at the top, CPU and Memory below it.
+    s.carry = .Some(.Clock)
+    drag(mut s, g, 500i64, 640i64)
+    assert s.target == .Some(.Cpu)
+    drag(mut s, g, 5000i64, 640i64)
+    assert s.target is .None
+    s.carry = .None
+    change(mut s, Msg.Flip { what: .Free })
+    let cpu = s.cfg.look(.Cpu)
+    let memory = s.cfg.look(.Memory)
+    let one = Grab { px: 0i64, py: 0i64, bx: memory.x, by: memory.y, cx: 0.0, cy: 0.0, card: .Some(.Memory) }
+    drag(mut s, one, 600i64, 0i64)
+    assert s.cfg.look(.Memory).x == memory.x + 600i64 && s.cfg.look(.Cpu).x == cpu.x
+    drag(mut s, one, 7i64, 5i64)
+    assert s.cfg.look(.Memory).x == memory.x && s.cfg.look(.Memory).y == memory.y
+}
+
+test "a device is saved only when it is right, and an older answer is not used" {
+    let s = State {}
+    s.now.unix = 1000u64
+    change(mut s, Msg.Set { what: .Device, n: 1i64 })
+    change(mut s, Msg.Flip { what: .DevOn })
+    change(mut s, Msg.DevSave)
+    assert !s.dirty && s.told[1u64].contains("host") && s.cfg.devices.is_empty()
+    change(mut s, Msg.DevText { field: 1u64, text: " pi.local " })
+    change(mut s, Msg.DevText { field: 2u64, text: "reader" })
+    change(mut s, Msg.DevText { field: 3u64, text: "abc" })
+    change(mut s, Msg.DevSave)
+    assert !s.dirty && s.told[1u64].contains("port")
+    change(mut s, Msg.DevText { field: 3u64, text: "2222" })
+    change(mut s, Msg.DevSave)
+    assert s.dirty && s.cfg.device(1u64).host == "pi.local" && s.cfg.device(1u64).port == 2222u64 && s.cfg.shows(.Dev2)
+    let turn = s.remotes[1u64].turn
+    let bad = pulse.remote.failure("x")
+    finish(mut s, pulse.jobs.Done.Remote { slot: 1u64, card: bad, last: pulse.remote.Last {}, system: 0u64, turn: turn - 1u64 })
+    assert s.remotes[1u64].checked == 0u64
+    for _ in 0u64..2u64 { s.now.unix += 30u64; finish(mut s, pulse.jobs.Done.Remote { slot: 1u64, card: pulse.remote.failure("x"), last: pulse.remote.Last {}, system: 0u64, turn: turn }) }
+    assert s.notes.len() == 1u64 && s.notes[0u64].title == "Device 2"
+    change(mut s, Msg.DevForget)
+    assert !s.cfg.shows(.Dev2) && s.cfg.device(1u64).host.is_empty() && s.draft.host.is_empty()
+}
+
+test "failures far apart are not an outage, and sleep starts over" {
+    let s = State {}
+    s.now.unix = 1000u64
+    s.cfg.set_device(0u64, pulse.remote.Device { on: true, host: "nas", user: "me" })
+    for _ in 0u64..3u64 { s.now.unix += 400u64; finish(mut s, pulse.jobs.Done.Remote { slot: 0u64, card: pulse.remote.failure("x"), last: pulse.remote.Last {}, system: 0u64, turn: 0u64 }) }
+    assert s.notes.is_empty()
+    s.r.cpu.set(5.0, "")
+    woke(mut s)
+    assert s.remotes[0u64].turn == 1u64 && s.due[3u64] == s.now.unix + 4u64 && s.r.cpu.hist[1u64] < 0.0
+    finish(mut s, pulse.jobs.Done.Remote { slot: 0u64, card: pulse.slow.Triple { status: "old" }, last: pulse.remote.Last {}, system: 0u64, turn: 0u64 })
+    assert s.remotes[0u64].card.status != "old"
+}
+
+test "Claude is asked only after a test that used no model turn" {
+    let s = State {}
+    s.now.unix = 100000u64
+    change(mut s, Msg.Allow { what: 6u64 })
+    assert !s.cfg.claude && s.testing[6u64] && s.asks.len() == 1u64
+    finish(mut s, pulse.jobs.Done.Tested { what: 6u64, ok: true, text: "fine", enable: true, spent: false })
+    assert s.cfg.claude && s.cfg.claude_tested && s.cfg.shows(.Plans) && wanted(s, 5u64)
+    finish(mut s, pulse.jobs.Done.Claude { limits: .None, spent: true })
+    assert s.cfg.claude && !s.cfg.claude_tested && !wanted(s, 5u64) && s.notes.len() == 1u64
+    s.plans.claude = [pulse.slow.Quota { minutes: 300u64, used: 1.0 }]
+    change(mut s, Msg.Allow { what: 6u64 })
+    assert !s.cfg.claude && s.plans.claude.is_empty()
+    change(mut s, Msg.Allow { what: 5u64 })
+    assert s.cfg.codex && !wanted(s, 5u64) && wanted(s, 4u64)
+}
+
+test "turning history off deletes only its own files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:\\d")?
+        for n in ["history.csv", "limits.csv", "traffic.csv", "settings.json"] { std.sys.write_text("C:\\d\\$n", "x")? }
+        let s = State {}
+        s.cfg.keep_traffic = true
+        drop_memory(s, "C:\\d")
+        assert !std.sys.Fs.exists("C:\\d\\history.csv")? && !std.sys.Fs.exists("C:\\d\\limits.csv")?
+        assert std.sys.Fs.exists("C:\\d\\traffic.csv")? && std.sys.Fs.exists("C:\\d\\settings.json")?
+    }
+}
+
+test "the tray meters say what they show" {
+    let s = State {}
+    s.r.cpu.set(23.4, "")
+    let (on, face, words) = meter_icon(s, 0u64)
+    assert on && face.value == 23.4 && words == "CPU   23%"
+    s.cfg.tray_one = true
+    assert !meter_icon(s, 0u64).0 && meter_icon(s, 2u64).2.starts_with("Network   ↓ —")
+    s.r.drives = [pulse.readings.Drive { letter: "C:", total: 100u64, free: 40u64 }, pulse.readings.Drive { letter: "D:", total: 100u64, free: 10u64 }]
+    assert meter_icon(s, 5u64).2 == "Drives   fullest D: 90% used"
+    assert choose(mut s, pulse.tray.METER + 3u64) && s.shows(.Gpu) && s.details is .None
+    assert choose(mut s, pulse.tray.OVERVIEW) && s.pop is .Some(_) && !s.shows(.Gpu)
+    // The full window takes the pop-up's place.
+    change(mut s, Msg.Open { card: .Gpu })
+    assert s.pop is .None && s.details == .Some(.Gpu)
+}
+
+test "the card under the pointer is remembered until the pointer leaves the cards" {
+    let s = State {}
+    let slots = s.places()
+    let one = slots[1u64]
+    point_at(mut s, one.x + 30.0 * one.k, one.y + 10.0 * one.k)
+    assert s.hot == .Some(one.card) && s.hot_x > 29.0 && s.hot_x < 31.0
+    point_at(mut s, -5.0, -5.0)
+    assert s.hot is .None
+}
+
+test "an older choice to sort by memory is kept" {
+    let c = pulse.config.Config.cleaned(pulse.config.Config { top_by_memory: true })
+    assert c.rank == 1u64 && !c.top_by_memory
+}
+
+test "the processor details ask for the programs" {
+    let s = State {}
+    s.now.unix = 1000000u64
+    assert !wanted(s, 8u64)
+    change(mut s, Msg.Open { card: .Cpu })
+    assert wanted(s, 8u64)
+    change(mut s, Msg.SortDrives)
+    assert s.by_activity
+}

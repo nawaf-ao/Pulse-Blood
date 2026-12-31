@@ -1,0 +1,28 @@
+namespace cl.lock
+/// Two doors of an airlock must never both be open. Without the interlock they can be.
+@derive(Copy, Eq, Hash, Show) pub struct State { inner: bool, outer: bool }
+@derive(Copy, Eq, Show) pub enum Action { Inner, Outer }
+@derive(Copy) pub struct Airlock { interlock: bool }
+
+impl verify.Model<State, Action> for Airlock {
+    fn init(m: Airlock, mut out: Vec<State>) { out.push(State { inner: false, outer: false }) }
+    fn actions(m: Airlock, s: State, mut out: Vec<Action>) { out.push(Action.Inner); out.push(Action.Outer) }
+    fn step(m: Airlock, s: State, a: Action) -> Option<State> {
+        match a {
+            .Inner => if m.interlock && s.outer && !s.inner { .None } else { .Some(State { inner: !s.inner, outer: s.outer }) }
+            .Outer => if m.interlock && s.inner && !s.outer { .None } else { .Some(State { inner: s.inner, outer: !s.outer }) }
+        }
+    }
+    fn check(m: Airlock, s: State, mut broken: Vec<verify.FailureId>) { if s.inner && s.outer { broken.push(verify.FailureId.invariant("both open", .Custom("both open"))) } }
+}
+
+test "with the interlock the rule is proved" {
+    let model = verify.spec<Airlock, State, Action>(Airlock { interlock: true })
+    let report = model.try_explore(.{ name: "airlock" })
+    assert report.verdict is verify.Proof.Proved { .. }
+}
+test "without it the fault is found" {
+    let model = verify.spec<Airlock, State, Action>(Airlock { interlock: false })
+    let report = model.try_explore(.{ name: "airlock" })
+    assert !(report.verdict is verify.Proof.Proved { .. })
+}

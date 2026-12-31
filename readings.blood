@@ -1,0 +1,396 @@
+/// Everything the cards show, refreshed once per second on the window's own thread.
+/// Slow work (web, SSH, plan limits) never runs here.
+namespace pulse.readings
+
+pub const SAMPLES: u64 = 60u64
+
+/// One measured value with its last minute. `value < 0` means the reading is unavailable.
+pub struct Reading {
+    value: f64 = -1.0
+    detail: str = ""
+    hist: Vec<f64> = []
+}
+
+pub fn Reading.set(mut r: Reading, value: f64, detail: str) {
+    r.value = value
+    r.detail = detail.clone()
+    if r.hist.len() >= SAMPLES { let _ = r.hist.remove(0u64) ?? 0.0 }
+    r.hist.push(value)
+}
+
+/// Leaves a gap in the graphs, for example after the PC slept.
+pub fn Readings.gap(mut r: Readings) {
+    r.cpu.skip()
+    r.memory.skip()
+    r.gpu.skip()
+    r.vram.skip()
+    r.down.skip()
+    r.up.skip()
+}
+
+fn Reading.skip(mut r: Reading) { let detail = r.detail.clone(); r.set(-1.0, detail) }
+
+pub fn Reading.peak(r: Reading) -> f64 {
+    let p: f64 = -1.0
+    for x in r.hist { if x > p { p = x } }
+    p
+}
+
+pub struct Drive { letter: str, total: u64 = 0u64, free: u64 = 0u64, busy: f64 = -1.0, read: f64 = -1.0, write: f64 = -1.0 }
+
+/// Windows' counters for one drive letter.
+pub struct Meter { letter: str, idle: u64, read: u64, write: u64 }
+
+pub fn Drive.used_percent(d: Drive) -> f64 {
+    if d.total == 0u64 { return -1.0 }
+    100.0 * (d.total - std.num.min(d.free, d.total)).to_f64() / d.total.to_f64()
+}
+
+@derive(Copy) pub struct CpuTimes { idle: u64 = 0u64, kernel: u64 = 0u64, user: u64 = 0u64 }
+
+/// Busy share between two samples. Kernel time includes idle time.
+pub fn cpu_percent(a: CpuTimes, b: CpuTimes) -> f64 {
+    if b.kernel < a.kernel || b.user < a.user || b.idle < a.idle { return -1.0 }
+    let total = (b.kernel - a.kernel) + (b.user - a.user)
+    let idle = b.idle - a.idle
+    if total == 0u64 || idle > total { return -1.0 }
+    100.0 * (total - idle).to_f64() / total.to_f64()
+}
+
+pub struct Readings {
+    cpu: Reading = Reading {}
+    memory: Reading = Reading {}
+    gpu: Reading = Reading {}
+    vram: Reading = Reading {}
+    down: Reading = Reading {}
+    up: Reading = Reading {}
+    adapter: str = ""
+    drives: Vec<Drive> = []
+    read_bytes: f64 = -1.0
+    write_bytes: f64 = -1.0
+    pages: f64 = -1.0
+    last_cpu: CpuTimes = CpuTimes {}
+    last_ms: u64 = 0u64
+    /// Bytes since this program started.
+    total_down: f64 = 0.0
+    total_up: f64 = 0.0
+    last_index: u32 = 0u32
+    last_in: u64 = 0u64
+    last_out: u64 = 0u64
+    tick: u64 = 0u64
+    query: u64 = 0u64
+    c_read: u64 = 0u64
+    c_write: u64 = 0u64
+    c_pages: u64 = 0u64
+    c_clock: u64 = 0u64
+    c_base: u64 = 0u64
+    c_file: u64 = 0u64
+    /// The page file in use, in percent.
+    page_file: f64 = -1.0
+    /// How many logical processors to read. More than none only while the CPU details are open.
+    want_cores: u64 = 0u64
+    c_cores: Vec<u64> = []
+    cores: Vec<f64> = []
+    /// This PC's own address on the chosen adapter.
+    ip: str = ""
+    meters: Vec<Meter> = []
+    /// A chosen adapter's name; empty follows Windows' own choice.
+    choice: str = ""
+    link: f64 = 0.0
+    /// The real clock speed in GHz.
+    ghz: f64 = -1.0
+    nv: Nv = Nv {}
+    /// The graphics card's memory in use in GiB and its power in watts; -1 when unknown.
+    vram_gib: f64 = -1.0
+    watts: f64 = -1.0
+}
+
+/// Addresses of the NVIDIA driver's functions; zero when there is no NVIDIA driver.
+@derive(Copy) pub struct Nv {
+    device: u64 = 0u64
+    util: u64 = 0u64
+    memory: u64 = 0u64
+    temp: u64 = 0u64
+    power: u64 = 0u64
+}
+
+pub fn gib(bytes: u64) -> f64 { bytes.to_f64() / 1073741824.0 }
+
+/// `n` with one decimal, trimming nothing: "12.3".
+pub fn fixed1(n: f64) -> str {
+    if n < 0.0 { return "—" }
+    let t = (n * 10.0 + 0.5).to_u64()
+    "${t / 10u64}.${t % 10u64}"
+}
+
+/// A whole number that may be below zero.
+pub fn signed(x: f64) -> str { if x <= -0.5 { "-${whole(-x)}" } else { whole(std.num.max(x, 0.0)) } }
+
+pub fn whole(n: f64) -> str {
+    if n < 0.0 { return "—" }
+    "${(n + 0.5).to_u64()}"
+}
+
+pub fn fixed2(n: f64) -> str {
+    if n < 0.0 { return "—" }
+    let t = (n * 100.0 + 0.5).to_u64()
+    "${t / 100u64}.${if t % 100u64 < 10u64 { "0" } else { "" }}${t % 100u64}"
+}
+
+/// A speed in bytes or, like a provider writes it, in bits.
+pub fn speed(bytes: f64, bits: bool) -> str {
+    if !bits { return if bytes < 0.0 { "—" } else { "${size(bytes)}/s" } }
+    if bytes < 0.0 { return "—" }
+    let b = bytes * 8.0
+    if b < 1000.0 { "${whole(b)} b/s" } else if b < 1000000.0 { "${fixed1(b / 1000.0)} Kb/s" } else if b < 1000000000.0 { "${fixed1(b / 1000000.0)} Mb/s" } else { "${fixed1(b / 1000000000.0)} Gb/s" }
+}
+
+pub fn link_text(bits: f64) -> str {
+    if bits <= 0.0 || bits > 1.0e12 { return "" }
+    if bits >= 1.0e9 { let t = fixed1(bits / 1.0e9); return "${t.strip_suffix(".0") ?? t} Gbps" }
+    "${whole(bits / 1.0e6)} Mbps"
+}
+
+/// Bytes with a unit that keeps the number short: "12.3 MB".
+pub fn size(bytes: f64) -> str {
+    if bytes < 0.0 { return "—" }
+    if bytes < 1024.0 { return "${whole(bytes)} B" }
+    if bytes < 1048576.0 { return "${fixed1(bytes / 1024.0)} KB" }
+    if bytes < 1073741824.0 { return "${fixed1(bytes / 1048576.0)} MB" }
+    if bytes < 1099511627776.0 { return "${fixed1(bytes / 1073741824.0)} GB" }
+    "${fixed1(bytes / 1099511627776.0)} TB"
+}
+
+pub fn Readings.start(mut r: Readings) needs { pulse.win.Win } {
+    let q: u64 = 0u64
+    if pulse.win.Win.pdh_open(0u64, 0u64, mut q) != 0u32 { return }
+    r.query = q
+    r.c_read = add_counter(q, r"\PhysicalDisk(_Total)\Disk Read Bytes/sec")
+    r.c_write = add_counter(q, r"\PhysicalDisk(_Total)\Disk Write Bytes/sec")
+    r.c_pages = add_counter(q, r"\Memory\Pages/sec")
+    r.c_file = add_counter(q, r"\Paging File(_Total)\% Usage")
+    r.c_clock = add_counter(q, r"\Processor Information(_Total)\% Processor Performance")
+    r.c_base = add_counter(q, r"\Processor Information(_Total)\Processor Frequency")
+}
+
+priv fn add_counter(query: u64, path: str) -> u64 needs { pulse.win.Win } {
+    let c: u64 = 0u64
+    let w = pulse.win.wide(path)
+    if pulse.win.Win.pdh_add(query, w, 0u64, mut c) != 0u32 { return 0u64 }
+    c
+}
+
+priv fn counter(c: u64) -> f64 needs { pulse.win.Win } {
+    if c == 0u64 { return -1.0 }
+    let v = pulse.win.CounterValue {}
+    // PDH_FMT_DOUBLE | PDH_FMT_NOCAP100
+    if pulse.win.Win.pdh_value(c, 0x8200u32, 0u64, mut v) != 0u32 || v.status > 1u32 { return -1.0 }
+    v.value
+}
+
+pub fn Readings.sample(mut r: Readings) needs { pulse.win.Win } {
+    let now = pulse.win.Win.ticks()
+    let seconds = if r.last_ms == 0u64 || now <= r.last_ms { 0.0 } else { (now - r.last_ms).to_f64() / 1000.0 }
+    r.last_ms = now
+    if r.query != 0u64 {
+        r.watch_cores()
+        let _ = pulse.win.Win.pdh_collect(r.query)
+        r.page_file = counter(r.c_file)
+        r.cores = []
+        for c in r.c_cores { r.cores.push(counter(c)) }
+        r.read_bytes = counter(r.c_read)
+        r.write_bytes = counter(r.c_write)
+        r.pages = counter(r.c_pages)
+    }
+    for i in 0u64..r.drives.len() {
+        for m in r.meters {
+            if m.letter != r.drives[i].letter { continue }
+            let idle = counter(m.idle)
+            r.drives[i].busy = if idle < 0.0 { -1.0 } else { std.num.max(0.0, 100.0 - idle) }
+            r.drives[i].read = counter(m.read)
+            r.drives[i].write = counter(m.write)
+        }
+    }
+    r.sample_cpu()
+    r.sample_memory()
+    r.sample_network(seconds)
+    if r.tick % 15u64 == 0u64 { r.sample_drives() }
+    r.tick += 1u64
+}
+
+/// The counters for single processors exist only while somebody looks at them.
+priv fn Readings.watch_cores(mut r: Readings) needs { pulse.win.Win } {
+    if r.want_cores == r.c_cores.len() { return }
+    for c in r.c_cores { let _ = pulse.win.Win.pdh_drop(c) }
+    r.c_cores = []
+    for n in 0u64..r.want_cores { r.c_cores.push(add_counter(r.query, "\\Processor($n)\\% Processor Time")) }
+}
+
+/// The address of adapter `index` in a MIB_IPADDRTABLE: a count, then rows of six numbers.
+pub fn address_of(table: [u32], index: u32) -> str {
+    let n = std.num.min(table[0u64].to_u64(), (table.len() - 1u64) / 6u64)
+    for i in 0u64..n { if table[2u64 + i * 6u64] == index && table[1u64 + i * 6u64] != 0u32 { return pulse.native.dotted(table[1u64 + i * 6u64]) } }
+    ""
+}
+
+priv fn Readings.sample_cpu(mut r: Readings) needs { pulse.win.Win } {
+    let t = CpuTimes {}
+    if pulse.win.Win.system_times(mut t.idle, mut t.kernel, mut t.user) == 0i32 {
+        r.cpu.set(-1.0, "Unavailable")
+        return
+    }
+    let speed = counter(r.c_clock)
+    let base = counter(r.c_base)
+    r.ghz = if speed < 0.0 || base <= 0.0 { -1.0 } else { base * speed / 100000.0 }
+    let detail = if r.ghz < 0.0 { "" } else { "${fixed2(r.ghz)} GHz" }
+    if r.last_cpu.kernel != 0u64 { r.cpu.set(cpu_percent(r.last_cpu, t), detail) }
+    r.last_cpu = t
+}
+
+priv fn Readings.sample_memory(mut r: Readings) needs { pulse.win.Win } {
+    let m = pulse.win.MemoryStatus {}
+    if pulse.win.Win.memory(mut m) == 0i32 || m.total_phys == 0u64 {
+        r.memory.set(-1.0, "Unavailable")
+        return
+    }
+    let used = m.total_phys - std.num.min(m.avail_phys, m.total_phys)
+    r.memory.set(100.0 * used.to_f64() / m.total_phys.to_f64(), "${fixed1(gib(used))} of ${fixed1(gib(m.total_phys))} GiB")
+}
+
+/// Offsets in MIB_IF_ROW2 (1352 bytes on 64-bit Windows).
+priv const ROW: u64 = 1352u64
+priv const ROW_ALIAS: u64 = 28u64
+priv const ROW_IN: u64 = 1208u64
+priv const ROW_OUT: u64 = 1280u64
+priv const ROW_TYPE: u64 = 1128u64
+priv const ROW_STATE: u64 = 1156u64
+priv const ROW_SPEED: u64 = 1192u64
+
+priv fn put_index(mut row: Vec<u8>, index: u32) {
+    for i in 0u32..4u32 { row[8u64 + i.to_u64()] = ((index >> (8u32 * i)) & 255u32).to_u8() }
+}
+
+/// The adapter's name as Windows shows it.
+priv fn alias(row: Vec<u8>) -> str {
+    let w: Vec<u16> = []
+    for i in 0u64..256u64 { w.push(row[ROW_ALIAS + i * 2u64].to_u16() | (row[ROW_ALIAS + i * 2u64 + 1u64].to_u16() << 8u16)) }
+    pulse.wall.narrow(w)
+}
+
+/// Names of the wired and wireless adapters that are connected now.
+pub fn adapters() -> Vec<str> needs { pulse.win.Win } {
+    let out: Vec<str> = []
+    for index in 1u32..129u32 {
+        let row = Vec.filled<u8>(ROW, 0u8)
+        put_index(mut row, index)
+        if pulse.win.Win.if_entry(mut row) != 0u32 { continue }
+        // Ethernet or Wi-Fi, up, and a real adapter rather than one of Windows' filter layers.
+        if (row[ROW_TYPE] != 6u8 && row[ROW_TYPE] != 71u8) || row[ROW_STATE] != 1u8 || row[1152u64] & 2u8 != 0u8 { continue }
+        let name = alias(row)
+        if !name.is_empty() && !name.contains("*") && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+priv fn Readings.sample_network(mut r: Readings, seconds: f64) needs { pulse.win.Win } {
+    let index: u32 = 0u32
+    let luid: u64 = 0u64
+    let row = Vec.filled<u8>(ROW, 0u8)
+    // The chosen adapter, or the one Windows would use to reach 1.1.1.1. Nothing is sent.
+    let found = if r.choice.is_empty() { pulse.win.Win.best_interface(0x01010101u32, mut index) == 0u32 } else { pulse.win.Win.adapter_id(pulse.win.wide(r.choice), mut luid) == 0u32 }
+    if found {
+        if r.choice.is_empty() { put_index(mut row, index) }
+        else { for i in 0u64..8u64 { row[i] = ((luid >> (8u64 * i)) & 255u64).to_u8() } }
+        found = pulse.win.Win.if_entry(mut row) == 0u32 && row[ROW_STATE] == 1u8
+    }
+    if !found {
+        r.adapter = "Not connected"
+        r.ip = ""
+        r.last_index = 0u32
+        r.link = 0.0
+        r.down.set(-1.0, "")
+        r.up.set(-1.0, "")
+        return
+    }
+    index = row[8u64].to_u32() | (row[9u64].to_u32() << 8u32) | (row[10u64].to_u32() << 16u32) | (row[11u64].to_u32() << 24u32)
+    let rx = pulse.win.le64(row, ROW_IN)
+    let tx = pulse.win.le64(row, ROW_OUT)
+    if index == r.last_index && seconds > 0.0 && rx >= r.last_in && tx >= r.last_out {
+        r.total_down += (rx - r.last_in).to_f64()
+        r.total_up += (tx - r.last_out).to_f64()
+        r.down.set((rx - r.last_in).to_f64() / seconds, "")
+        r.up.set((tx - r.last_out).to_f64() / seconds, "")
+    }
+    if index != r.last_index { r.adapter = alias(row) }
+    if index != r.last_index || r.tick % 15u64 == 0u64 {
+        let table: [u32; 385] = [0u32; 385]
+        let size: u32 = 1540u32
+        r.ip = if pulse.win.Win.addresses(mut table, mut size, 0i32) == 0u32 { address_of(table, index) } else { "" }
+    }
+    r.link = pulse.win.le64(row, ROW_SPEED).to_f64()
+    r.last_index = index
+    r.last_in = rx
+    r.last_out = tx
+}
+
+priv fn Readings.sample_drives(mut r: Readings) needs { pulse.win.Win } {
+    let bits = pulse.win.Win.logical_drives()
+    let found: Vec<Drive> = []
+    for n in 0u32..26u32 {
+        if (bits >> n) & 1u32 == 0u32 { continue }
+        let name = std.bytes.Bytes.new()
+        name.push_byte(65u8 + n.to_u8())
+        name.push_byte(58u8)
+        let letter = try { name.to_str()? } catch { _ => "?" }
+        let root = pulse.win.wide("$letter\\")
+        // 3 is a fixed disk. Network and removable drives can stall, so they are left out.
+        if pulse.win.Win.drive_type(root) != 3u32 { continue }
+        let caller: u64 = 0u64
+        let total: u64 = 0u64
+        let free: u64 = 0u64
+        if pulse.win.Win.disk_space(root, mut caller, mut total, mut free) == 0i32 { continue }
+        let known = false
+        for m in r.meters { if m.letter == letter { known = true } }
+        if !known && r.query != 0u64 {
+            r.meters.push(Meter {
+                letter: letter.clone()
+                idle: add_counter(r.query, "\\LogicalDisk($letter)\\% Idle Time")
+                read: add_counter(r.query, "\\LogicalDisk($letter)\\Disk Read Bytes/sec")
+                write: add_counter(r.query, "\\LogicalDisk($letter)\\Disk Write Bytes/sec")
+            })
+        }
+        let d = Drive { letter: letter, total: total, free: free }
+        for o in r.drives { if o.letter == d.letter { d.busy = o.busy; d.read = o.read; d.write = o.write } }
+        found.push(d)
+    }
+    r.drives = move found
+}
+
+test "cpu share uses idle inside kernel time" {
+    let a = CpuTimes { idle: 100u64, kernel: 200u64, user: 100u64 }
+    let b = CpuTimes { idle: 150u64, kernel: 260u64, user: 140u64 }
+    assert cpu_percent(a, b) == 50.0
+    assert cpu_percent(b, a) < 0.0
+    assert cpu_percent(a, a) < 0.0
+}
+
+test "history keeps the last minute" {
+    let r = Reading {}
+    for i in 0u64..75u64 { r.set(i.to_f64(), "") }
+    assert r.hist.len() == SAMPLES
+    assert r.hist[0u64] == 15.0
+    assert r.peak() == 74.0
+}
+
+test "sizes read naturally" {
+    assert size(512.0) == "512 B"
+    assert size(1536.0) == "1.5 KB"
+    assert size(-1.0) == "—"
+    assert fixed1(12.34) == "12.3"
+    assert whole(99.6) == "100"
+}
+
+test "the PC's own address is found by its adapter" {
+    let t: [u32; 13] = [2u32, 0x0100007Fu32, 1u32, 0u32, 0u32, 0u32, 0u32, 0x1401A8C0u32, 7u32, 0u32, 0u32, 0u32, 0u32]
+    assert address_of(t, 7u32) == "192.168.1.20" && address_of(t, 9u32) == ""
+}

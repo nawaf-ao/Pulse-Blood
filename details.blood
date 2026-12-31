@@ -1,0 +1,331 @@
+/// The details window: opened by a click on a card, kept current while it is open.
+namespace pulse.details
+
+pub const W: f32 = 600.0
+pub const H: f32 = 560.0
+
+pub fn title(c: pulse.config.Config, card: pulse.config.Card) -> str {
+    if card is .Clock { "Clock and weather" } else { c.title(card) }
+}
+
+fn peak_line(r: pulse.readings.Reading, unit: str) -> str {
+    if r.hist.len() == 0u64 { return "" }
+    let sum: f64 = 0.0
+    for x in r.hist { sum += x }
+    "Last ${r.hist.len()} readings: average ${pulse.readings.whole(sum / r.hist.len().to_f64())}$unit, peak ${pulse.readings.whole(r.peak())}$unit"
+}
+
+fn speed_line(name: str, r: pulse.readings.Reading, bits: bool) -> str {
+    "$name   ${pulse.readings.speed(r.value, bits)}   ·   peak ${pulse.readings.speed(r.peak(), bits)}"
+}
+
+fn plan_lines(mut out: Vec<str>, s: pulse.State, name: str, list: Vec<pulse.slow.Quota>, failed: bool, at: u64, now: u64) {
+    out.push("# $name")
+    if list.len() == 0u64 { out.push(if at == 0u64 { "Checking…" } else { "No current reading. Trying again every two minutes." }) }
+    for q in list {
+        out.push("${q.title()}   ${pulse.readings.whole(q.used)}% used${if q.reset > now { "   ·   resets in ${pulse.slow.until(q.reset, now)}" } else { "" }}")
+        out.push("      ${pulse.history.pace(pulse.history.of(s.limits, name, q.minutes, now), now)}")
+        if now > q.read + 900u64 { out.push("      read ${(now - q.read) / 60u64} minutes ago") }
+    }
+    if failed && list.len() > 0u64 { out.push("The last check was incomplete, so the last good reading is shown.") }
+}
+
+/// The average of the last ten seconds, -1 without readings.
+fn recent(r: pulse.readings.Reading) -> f64 {
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    let from = r.hist.len() - std.num.min(r.hist.len(), 10u64)
+    for i in from..r.hist.len() { if r.hist[i] >= 0.0 { sum += r.hist[i]; n += 1.0 } }
+    if n == 0.0 { -1.0 } else { sum / n }
+}
+
+/// Nyx Pulse's clues for a slow PC, from the last ten seconds.
+pub fn clues(cpu: f64, ram: f64, gpu: f64, vram: f64, disk: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    if ram >= 90.0 { out.push("Memory is nearly full. Close programs you do not need; the largest one is below.") }
+    if cpu >= 85.0 { out.push("The CPU is busy. The program using most of it is below.") }
+    if disk >= 90.0 { out.push("A drive is busy. Look for a copy, an update or a virus scan.") }
+    if gpu >= 90.0 { out.push("The graphics card is busy.") }
+    if vram >= 93.0 { out.push("Video memory is nearly full. Lower the graphics settings or unload AI models.") }
+    if out.is_empty() { out.push(if cpu < 0.0 && ram < 0.0 { "Waiting for readings." } else { "Nothing stands out in the last ten seconds. Open this while the PC feels slow." }) }
+    out
+}
+
+fn percent(x: f64) -> str { if x < 0.0 { "—" } else { "${pulse.readings.whole(x)}%" } }
+
+fn slow_lines(mut out: Vec<str>, s: pulse.State) {
+    let disk: f64 = -1.0
+    let which = "No drive activity data"
+    for d in s.r.drives { if d.busy > disk { disk = d.busy; which = "${d.letter}   ${pulse.cards.busy_text(d.busy)}   ·   read ${pulse.readings.speed(d.read, false)}   ·   write ${pulse.readings.speed(d.write, false)}" } }
+    out.push("# Why is my PC slow?")
+    for c in clues(recent(s.r.cpu), recent(s.r.memory), recent(s.r.gpu), recent(s.r.vram), disk) { out.push(c.clone()) }
+    out.push("CPU ${percent(recent(s.r.cpu))}   ·   RAM ${percent(recent(s.r.memory))}   ·   GPU ${percent(recent(s.r.gpu))}   ·   VRAM ${percent(recent(s.r.vram))}")
+    out.push("Busiest drive   $which")
+    if !s.top_memory.is_empty() { let a = s.top_memory[0u64].split("|"); if a.len() == 3u64 { out.push("Most memory   ${a[0u64]}   ·   ${a[2u64]}") } }
+    out.push("# Programs")
+}
+
+fn day_name(at: i64) -> str {
+    let d = at / 86400i64
+    match (d + 4i64) % 7i64 { 0i64 => "Sun", 1i64 => "Mon", 2i64 => "Tue", 3i64 => "Wed", 4i64 => "Thu", 5i64 => "Fri", _ => "Sat" }
+}
+
+fn degrees(x: f64) -> str { if x < 0.0 { "-${pulse.readings.whole(-x)}°" } else { "${pulse.readings.whole(x)}°" } }
+
+/// The window's text. A line that starts with "# " is a heading.
+pub fn lines(s: pulse.State, card: pulse.config.Card) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = s.now.unix
+    match card {
+        .Clock => {
+            if !s.cfg.weather { out.push("Turn on the weather in Settings to see a forecast here.") }
+            else if s.weather.at == 0u64 { out.push(if s.weather_failed { "Weather unavailable. Trying again automatically." } else { "Checking the forecast…" }) }
+            else {
+                let w = s.weather
+                out.push("# ${w.place}")
+                out.push("${degrees(w.temp)}   ${pulse.parse.condition(w.code, w.night)}   ·   feels like ${degrees(w.feels)}")
+                out.push("Humidity ${pulse.readings.whole(w.humidity)}%   ·   wind ${pulse.readings.whole(w.wind)} km/h")
+                out.push("# Next hours")
+                for h in w.hours { out.push("${(h.at / 3600i64) % 24i64}:00     ${degrees(h.high)}     ${pulse.parse.condition(h.code, h.night)}     ${pulse.readings.whole(std.num.max(h.rain, 0.0))}%") }
+                out.push("# Five days")
+                for d in w.days { out.push("${day_name(d.at)}     ${degrees(d.low)} to ${degrees(d.high)}     ${pulse.parse.condition(d.code, d.night)}     ${pulse.readings.whole(std.num.max(d.rain, 0.0))}%") }
+                out.push("Weather by Open-Meteo. Percentages are the chance of rain. The place comes from your internet address.")
+            }
+        }
+        .Cpu => { out.push(s.r.cpu.detail.clone()); out.push(peak_line(s.r.cpu, "%"))
+            if s.beat_ms > 0u64 && !s.demo { out.push("Windows has been running for ${running_for(s.beat_ms)}") }
+            out.push("# Programs using the most processor time")
+            programs(mut out, s.top_cpu)
+            let some = false
+            for c in s.r.cores { if c >= 0.0 { some = true } }
+            if some { out.push("# Logical processors"); for l in core_lines(s.r.cores) { out.push(l.clone()) } }
+        }
+        .Memory => { out.push("${s.r.memory.detail} in use"); out.push(peak_line(s.r.memory, "%")); out.push("Pages read from disk: ${pulse.readings.whole(s.r.pages)} per second")
+            if s.r.page_file >= 0.0 { out.push("Page file   ${pulse.readings.whole(s.r.page_file)}% in use") }
+            out.push("# Programs using the most memory")
+            programs(mut out, s.top_memory)
+        }
+        .Gpu => { out.push(s.r.gpu.detail.clone()); out.push(peak_line(s.r.gpu, "%")) }
+        .Vram => { out.push("${s.r.vram.detail} in use"); out.push(peak_line(s.r.vram, "%")) }
+        .Network => {
+            let link = pulse.readings.link_text(s.r.link)
+            out.push("Adapter   ${s.r.adapter}${if link.is_empty() { "" } else { "   ·   $link" }}")
+            if !s.r.ip.is_empty() { out.push("Local address   ${s.r.ip}") }
+            if s.cfg.public_ip { out.push("Public IP   ${if s.address.is_empty() { "Unavailable" } else { s.address.clone() }}") }
+            out.push(speed_line("↓", s.r.down, s.cfg.bits))
+            out.push(speed_line("↑", s.r.up, s.cfg.bits))
+            out.push("Since the start   ↓ ${pulse.readings.size(s.r.total_down)}   ·   ↑ ${pulse.readings.size(s.r.total_up)}")
+            out.push("Today   ↓ ${pulse.readings.size(s.traffic.today_in)}   ·   ↑ ${pulse.readings.size(s.traffic.today_out)}")
+            out.push("This month   ↓ ${pulse.readings.size(s.traffic.month_in)}   ·   ↑ ${pulse.readings.size(s.traffic.month_out)}")
+            out.push(if s.cfg.keep_traffic { "Counted while Pulse Blood runs." } else { "Counted since the start. Settings, Data can remember it between starts." })
+            if !s.links.is_empty() { out.push("# Programs using the network"); for l in s.links { out.push(l.clone()) } }
+        }
+        .Quality => {
+            out.push("Echo requests to 1.1.1.1 every five seconds, the last ${s.quality.samples.len()} shown.")
+            out.push("Jitter   ${if s.quality.jitter() < 0.0 { "—" } else { "${pulse.readings.whole(s.quality.jitter())} ms" }}   ·   packet loss   ${if s.quality.loss() < 0.0 { "—" } else { "${pulse.readings.fixed1(s.quality.loss())}%" }}")
+            for l in s.compared { out.push(l.clone()) }
+        }
+        .Drives => out.push("Active is the share of the last second in which the drive had work to do.")
+        .Sensors => {
+            out.push("CPU   ${s.sensors.temp}   ·   ${s.sensors.power}")
+            out.push("Fastest fan   ${s.sensors.fan}")
+            out.push("GPU   ${s.r.gpu.detail}")
+            out.push(if s.sensors.found { "CPU readings come from ${s.sensors.source}." } else { "Windows gives CPU temperatures only to programs with a driver. Start LibreHardwareMonitor or OpenHardwareMonitor and the readings appear here." })
+        }
+        .Health => split_into(mut out, s.health.detail)
+        .Ai => {
+            if s.cfg.ai { split_into(mut out, s.ai.detail) } else { out.push("Settings, Connections can add the models that Ollama has loaded.") }
+            out.push("# Programs computing on the graphics card")
+            if s.compute.is_empty() { out.push("None now.") }
+            for t in s.compute { out.push(t.replace("|", "   ·   ")) }
+            out.push("Video memory in use   ${s.r.vram.detail}   ·   ${s.r.gpu.detail}")
+        }
+        .Nas | .Dev2 | .Dev3 | .Dev4 => {
+            let slot = card.device() ?? 0u64
+            let t = pulse.cards.device_reading(s, slot)
+            if t.detail.is_empty() { out.push(t.foot.clone()) } else { split_into(mut out, t.detail) }
+            if s.cfg.device(slot).on { out.push("Read every ${s.cfg.device(slot).seconds} seconds over SSH with your own key.") }
+        }
+        .Plans => {
+            if s.cfg.plan_private { out.push("Hidden. Settings, Connections shows it again.") }
+            else {
+                if s.cfg.claude { plan_lines(mut out, s, "Claude", s.plans.claude, s.plans.claude_failed, s.plans.claude_at, now) }
+                if s.cfg.codex { plan_lines(mut out, s, "ChatGPT", s.plans.codex, s.plans.codex_failed, s.plans.codex_at, now) }
+                if !s.cfg.claude && !s.cfg.codex { out.push("No plan is connected. Settings, Connections adds ChatGPT and Claude.") }
+            }
+        }
+        .Top => {
+            slow_lines(mut out, s)
+            programs(mut out, s.top)
+        }
+    }
+    out
+}
+
+fn programs(mut out: Vec<str>, rows: Vec<str>) {
+    if rows.is_empty() { out.push("Reading…") }
+    for r in rows { out.push(r.replace("|", "   ·   ")) }
+}
+
+fn one(n: u64, name: str) -> str { if n == 1u64 { "1 $name" } else { "$n ${name}s" } }
+
+/// "3 days, 4 hours and 12 minutes" without the parts that are zero in front.
+pub fn running_for(ms: u64) -> str {
+    let minutes = ms / 60000u64
+    let days = minutes / 1440u64
+    let hours = minutes / 60u64 % 24u64
+    let m = minutes % 60u64
+    if days > 0u64 { "${one(days, "day")}, ${one(hours, "hour")} and ${one(m, "minute")}" } else if hours > 0u64 { "${one(hours, "hour")} and ${one(m, "minute")}" } else { one(m, "minute") }
+}
+
+/// Four processors on a line.
+pub fn core_lines(cores: Vec<f64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..cores.len() {
+        let one = "${i + 1u64}:  ${percent(cores[i])}"
+        if i % 4u64 == 0u64 { out.push(one) } else { out[out.len() - 1u64] = "${out[out.len() - 1u64]}          $one" }
+    }
+    out
+}
+
+fn split_into(mut out: Vec<str>, text: str) {
+    for line in text.split("\n") { if !line.trim().is_empty() { out.push(line.clone()) } }
+}
+
+/// The graph for a card and the chosen time: values, top of the scale, color and what the top means.
+fn graph_of(s: pulse.State, card: pulse.config.Card) -> Option<(Vec<f64>, f64, u64, str)> {
+    let kind: u64 = match card { .Cpu => 0u64, .Memory => 1u64, .Gpu => 2u64, .Vram => 3u64, .Network => 4u64, _ => return .None }
+    let list = if s.range == 0u64 { s.meter(card).hist } else { s.memory.graph(kind, s.range, s.now.unix) }
+    let most: f64 = 0.0
+    for x in list { most = std.num.max(most, x) }
+    let net = card is .Network
+    let top = if net { std.num.max(most * 1.08, 1024.0) } else { 100.0 }
+    .Some((list, top, pulse.cards.slot_of(card), if net { pulse.readings.speed(top, s.cfg.bits) } else { "100%" }))
+}
+
+/// Used, active, speeds, free space and how long it lasts, one line per drive.
+fn drive_table(mut v: ui.View<pulse.Msg>, s: pulse.State, l: pulse.cards.Look) {
+    let head = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD } })
+    let text = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 13.5 } })
+    let wide: [f32; 6] = [34.0, 54.0, 88.0, 92.0, 92.0, 90.0]
+    v.row("head", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0u64..6u64 { v.text_box("h$i", ["", "Used", "Active", "Read", "Write", "Free"][i], .Fixed { pt: wide[i] }, .Hug, head) }
+    }
+    for ix in pulse.cards.drive_order(s.r, s.cfg.pins, s.by_activity) {
+        let .Some(d) = s.r.drives.get_view(ix) else { continue }
+        v.col_ix(ix, ui.Box { gap: 2.0 }) { mut v =>
+            v.row("r", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                let cells: Vec<str> = [d.letter.clone(), "${pulse.readings.whole(d.used_percent())}%", pulse.cards.busy_text(d.busy).replace(" active", ""), pulse.readings.speed(d.read, false), pulse.readings.speed(d.write, false), pulse.readings.size(d.free.to_f64())]
+                for i in 0u64..6u64 { v.text_box("c$i", cells[i], .Fixed { pt: wide[i] }, .Hug, text) }
+                pulse.center.press(mut v, "pin", if s.cfg.pins.contains(d.letter) { "Unpin" } else { "Pin" }, pulse.Msg.Pin { letter: d.letter.clone() })
+            }
+            v.text("u", "        ${pulse.history.until_full(s.filling, d.letter, d.free.to_f64(), s.now.unix)}", head)
+        }
+    }
+}
+
+pub fn draw(mut v: ui.View<pulse.Msg>, s: pulse.State, card: pulse.config.Card) {
+    let l = pulse.cards.Look.of(pulse.config.Config { theme: 8u64, tint: s.cfg.tint, bits: s.cfg.bits })
+    let page = v.style(ui.Style { bg: .Some(pulse.art.hex(0x0B0708u32, 1.0)), pad: ui.Insets { left: 24.0, top: 16.0, right: 24.0, bottom: 20.0 } })
+    let big = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 22.0, face: ui.FACE_SEMIBOLD } })
+    let head = v.style(ui.Style { color: .Some(l.accent(0u64)), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, pad: ui.Insets { top: 10.0 } })
+    let text = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 14.0 } })
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0 } })
+    v.scroll("page", ui.Box { style: page, h: .Fill, gap: 9.0 }) { mut v =>
+        v.text("title", title(s.cfg, card), big)
+        if graph_of(s, card) is .Some(g) {
+            let (hist, top, slot, scale) = g
+            ui.kit.segments(mut v, "range", ["1 minute", "15 minutes", "1 hour", "24 hours"], s.range, 540.0, .Dark) { i => pulse.Msg.Set { what: .Range, n: i.to_i64() } }
+            v.text("scale", scale, small)
+            v.canvas("graph", ui.Size { w: 540.0, h: 150.0 }) { mut c, _ => pulse.art.graph(mut c, hist, 540.0, 150.0, top, 0.0, l.accent(slot), l.p) }
+            if s.range > 0u64 {
+                let got: u64 = 0u64
+                for x in hist { if x >= 0.0 { got += 1u64 } }
+                if got < 2u64 { v.text("wait", "Collecting. The first points appear after a few minutes.", small) }
+            }
+        }
+        if card is .Drives { pulse.center.press(mut v, "sort", if s.by_activity { "Sort by pins and letters" } else { "Sort by activity" }, pulse.Msg.SortDrives) }
+        if card is .Drives { drive_table(mut v, s, l) }
+        let i: u64 = 0u64
+        for line in lines(s, card) {
+            let heading = line.starts_with("# ")
+            v.text_box("l$i", if heading { line.strip_prefix("# ") ?? "" } else { line.clone() }, .Fixed { pt: 540.0 }, .Hug, if heading { head } else { text })
+            i += 1u64
+        }
+        if card is .Plans && !s.cfg.plan_private { limit_graphs(mut v, s, l) }
+        if card is .Clock && s.cfg.weather { pulse.center.press(mut v, "weather", if s.busy[7u64] { "Checking…" } else { "Check now" }, pulse.Msg.CheckWeather) }
+        if card is .Network {
+            v.row("net", ui.Box { gap: 8.0 }) { mut v =>
+                pulse.center.press(mut v, "links", "Programs using the network", pulse.Msg.CheckLinks)
+                pulse.center.press(mut v, "monitor", "Open Resource Monitor", pulse.Msg.OpenMonitor)
+            }
+        }
+        if card is .Quality { pulse.center.press(mut v, "compare", "Compare with my router", pulse.Msg.CompareNet) }
+        if card is .Plans && !s.cfg.plan_private { pulse.center.press(mut v, "again", if s.busy[4u64] || s.busy[5u64] { "Checking…" } else { "Check now" }, pulse.Msg.CheckPlans) }
+    }
+}
+
+/// How far across and up each reading of a limit lies, 0 to 1, and whether a line leads to it from the one before.
+pub fn trace(points: Vec<pulse.history.Limit>, now: u64) -> Vec<(f32, f32, bool)> {
+    let out: Vec<(f32, f32, bool)> = []
+    if points.is_empty() { return out }
+    let first = points[0u64].read
+    let range = std.num.max(now - std.num.min(first, now), 600u64).to_f64()
+    for i in 0u64..points.len() {
+        let p = points[i].clone()
+        // A reset, a drop or half an hour without a reading leaves a gap.
+        let joined = i > 0u64 && p.read <= points[i - 1u64].read + 1800u64 && p.used >= points[i - 1u64].used && (if p.reset > points[i - 1u64].reset { p.reset - points[i - 1u64].reset } else { points[i - 1u64].reset - p.reset }) <= 900u64
+        out.push((((p.read - first).to_f64() / range).to_f32(), std.num.clamp(p.used / 100.0, 0.0, 1.0).to_f32(), joined))
+    }
+    out
+}
+
+/// Each limit over its own period: five hours or seven days.
+fn limit_graphs(mut v: ui.View<pulse.Msg>, s: pulse.State, l: pulse.cards.Look) {
+    let head = v.style(ui.Style { color: .Some(l.accent(0u64)), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, pad: ui.Insets { top: 10.0 } })
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.0 } })
+    let now = s.now.unix
+    let any = false
+    for one in [("Claude", s.cfg.claude, 0u64), ("ChatGPT", s.cfg.codex, 1u64)] {
+        let (who, on, color) = one
+        if !on { continue }
+        let list = if color == 0u64 { s.plans.claude.clone() } else { s.plans.codex.clone() }
+        for q in list {
+            let points = trace(pulse.history.of(s.limits, who, q.minutes, now), now)
+            if points.len() < 2u64 { continue }
+            if !any { v.text("over", "Usage over time", head); any = true }
+            let ink = l.accent(color)
+            v.text("g-$who-${q.minutes}", "$who   ·   ${q.title()}   ·   ${points.len()} readings in the last ${if q.minutes <= 300u64 { "5 hours" } else { "7 days" }}. Gaps are resets or missing readings.", small)
+            v.canvas("c-$who-${q.minutes}", ui.Size { w: 540.0, h: 58.0 }) { mut c, _ => pulse.art.steps(mut c, points, 540.0, 58.0, ink, l.p) }
+        }
+    }
+}
+
+test "running time and processors read naturally" {
+    assert running_for(59000u64) == "0 minutes" && running_for(3660000u64) == "1 hour and 1 minute"
+    assert running_for(277920000u64) == "3 days, 5 hours and 12 minutes"
+    let list = core_lines([1.0, 2.0, 3.0, 4.0, -1.0])
+    assert list.len() == 2u64 && list[0u64].starts_with("1:  1%") && list[1u64] == "5:  —"
+}
+
+test "a limit's line breaks at a reset" {
+    let list: Vec<pulse.history.Limit> = []
+    for one in [(1000u64, 10.0f64, 9000u64), (1300u64, 20.0, 9060u64), (1600u64, 5.0, 27000u64), (9000u64, 50.0, 27000u64)] { list.push(pulse.history.Limit { who: "Claude", minutes: 300u64, read: one.0, used: one.1, reset: one.2 }) }
+    let t = trace(list, 9000u64)
+    assert t.len() == 4u64 && !t[0u64].2 && t[1u64].2 && !t[2u64].2 && !t[3u64].2
+    assert t[0u64].0 == 0.0 && t[3u64].0 == 1.0 && t[3u64].1 == 0.5
+}
+
+test "clues name what is busy" {
+    assert clues(20.0, 50.0, 10.0, 10.0, 5.0).len() == 1u64
+    assert clues(95.0, 92.0, 10.0, 10.0, 99.0).len() == 3u64
+    assert clues(-1.0, -1.0, -1.0, -1.0, -1.0)[0u64] == "Waiting for readings."
+}
+
+test "every card has details" {
+    let s = pulse.State {}
+    for card in s.cfg.cards() { let _ = lines(s, card).len() }
+    s.cfg.weather = true
+    s.weather = pulse.parse.Weather { place: "X", temp: -3.4, at: 5u64 }
+    assert lines(s, .Clock)[1u64].starts_with("-3°")
+}

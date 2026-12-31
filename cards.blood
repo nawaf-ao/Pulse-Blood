@@ -1,0 +1,766 @@
+/// The cards of the board. Positions and text sizes follow Nyx Pulse.
+namespace pulse.cards
+
+/// Local wall time, read from Windows once per second.
+@derive(Copy, Eq) pub struct Now { year: u64 = 2026u64, month: u64 = 1u64, weekday: u64 = 0u64, day: u64 = 1u64, hour: u64 = 0u64, minute: u64 = 0u64, second: u64 = 0u64, unix: u64 = 0u64 }
+
+/// How a card is drawn: the theme's colors plus this card's accent.
+@derive(Copy) pub struct Look { theme: pulse.art.Theme, p: pulse.art.Palette, tint: u64, glass: f32 = 0.0, glide: f32 = 0.0, bits: bool = false, k: f32 = 1.0 }
+
+pub fn Look.of(c: pulse.config.Config) -> Look {
+    let theme = c.theme_of()
+    Look { theme: theme, p: theme.palette(c.opacity.to_f32() / 100.0), tint: c.tint, bits: c.bits }
+}
+
+/// The look of one card: its own theme and transparency, or the board's.
+pub fn Look.for_card(s: pulse.State, card: pulse.config.Card) -> Look {
+    let c = s.cfg
+    let theme = c.theme_for(card)
+    let p = theme.palette(c.opacity.to_f32() / 100.0)
+    if c.corners == 1u64 { p.radius = 30.0 } else if c.corners == 2u64 { p.radius = 5.0 }
+    if c.oled && theme.oled() { p.card = pulse.art.hex(0x000000u32, 1.0) }
+    if s.contrast {
+        // Windows' high contrast: solid black, white words and a clear edge, whatever the theme.
+        theme = .Onyx
+        p = theme.palette(1.0)
+        p.card = pulse.art.hex(0x000000u32, 1.0)
+        p.ink = pulse.art.hex(0xFFFFFFu32, 1.0)
+        p.muted = p.ink
+        p.border = p.ink
+    }
+    Look { theme: theme, p: p, tint: c.tint, glass: c.glass_for(card).to_f32() / 100.0, glide: s.glide, bits: c.bits }
+}
+
+pub fn Look.accent(l: Look, slot: u64) -> ui.Color { pulse.art.accent(l.theme, l.tint, slot) }
+
+@derive(Copy) pub struct Ink { color: ui.Color, size: f32, bold: bool = false, align: ui.TextAlign = ui.TextAlign.Left, k: f32 = 1.0 }
+
+/// A card larger or smaller than normal is drawn scaled. Its letters are made at their final size and only then
+/// put back into the card's own measure, because stretched letters look rough.
+fn crisp(mut v: ui.View<pulse.Msg>, l: Look) -> ui.StyleId { v.style(ui.Style { scale: 1.0 / l.k, anchor_x: 0.0, anchor_y: 0.0 }) }
+
+/// One line of text in a box at `x`, `y`. The box is as wide as given, so long text never pushes a card.
+pub fn label(mut v: ui.View<pulse.Msg>, key: str, text: str, at: ui.Rect, ink: Ink) {
+    let style = v.style(ui.Style {
+        color: .Some(ink.color)
+        font: ui.Font { size_pt: ink.size * ink.k, face: if ink.bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, align: ink.align }
+        scale: 1.0 / ink.k, anchor_x: 0.0, anchor_y: 0.0
+    })
+    v.col(key, place(at)) { mut v => v.text_box("t", text, .Fixed { pt: at.w * ink.k }, .Hug, style) }
+}
+
+/// A box whose content starts at `at`, laid over its siblings.
+pub fn place(at: ui.Rect) -> ui.Box {
+    ui.Box { w: .Fixed { pt: at.x + at.w }, h: .Fixed { pt: at.y + at.h }, pad: ui.Insets { left: at.x, top: at.y } }
+}
+
+pub fn box(x: f32, y: f32, w: f32, h: f32) -> ui.Rect { ui.Rect.new(x, y, w, h) }
+
+pub fn fill(mut v: ui.View<pulse.Msg>, key: str, at: ui.Rect, color: ui.Color, radius: f32) {
+    let style = v.style(ui.Style { bg: .Some(color), radius: radius })
+    v.col(key, place(at)) { mut v => v.rect("r", ui.Box { style: style, w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) }
+}
+
+/// A large number with its unit right behind it, on one baseline.
+fn number(mut v: ui.View<pulse.Msg>, key: str, value: str, unit: str, x: f32, y: f32, size: f32, l: Look) {
+    let big = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: size * l.k, face: ui.FACE_SEMIBOLD } })
+    let small = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 16.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    v.col(key, place(box(x, y, 188.0 * std.num.max(l.k, 1.0), 48.0 * std.num.max(l.k, 1.0)))) { mut v =>
+        v.row("n", ui.Box { style: crisp(mut v, l), w: .Hug, gap: 3.0 * l.k, align: .Baseline }) { mut v =>
+            v.text("v", value, big)
+            v.text("u", unit, small)
+        }
+    }
+}
+
+fn header(mut v: ui.View<pulse.Msg>, which: pulse.art.Icon, title: str, slot: u64, l: Look) {
+    let ink = l.accent(slot)
+    if l.p.onyx { fill(mut v, "chip", box(15.0, 12.0, 28.0, 28.0), l.p.chip, 8.0) }
+    let at = if l.p.onyx { box(15.0, 12.0, 28.0, 28.0) } else { box(20.0, 20.0, 24.0, 24.0) }
+    v.col("icon", place(at)) { mut v =>
+        v.canvas("c", ui.Size { w: at.w, h: at.h }) { mut c, _ => pulse.art.icon(mut c, which, l.p, ink) }
+    }
+    label(mut v, "title", title, box(if l.p.onyx { 52.0 } else { 46.0 }, if l.p.onyx { 15.0 } else { 19.0 }, 160.0, 22.0), Ink { k: l.k, color: l.p.ink, size: if l.p.onyx { 15.0 } else { 14.0 }, bold: true })
+}
+
+/// The small state text on the right of a card's title. Onyx and later themes put it on a badge.
+fn status(mut v: ui.View<pulse.Msg>, text: str, ink: ui.Color, l: Look) {
+    if !l.p.onyx {
+        label(mut v, "status", text, box(200.0, 17.0, 222.0, 20.0), Ink { k: l.k, color: ink, size: 12.0, bold: true, align: .Right })
+        return
+    }
+    if text.is_empty() { return }
+    let back = if ink == l.p.red { pulse.art.hex(0x431721u32, 1.0) } else if ink == l.p.amber { pulse.art.hex(0x383117u32, 1.0) } else { l.p.chip }
+    let badge = v.style(ui.Style { bg: .Some(back), radius: 7.0 * l.k, pad: ui.Insets.xy(9.0 * l.k, 3.0 * l.k) })
+    let words = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 12.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    v.col("status", place(box(150.0, 14.0, 278.0, 24.0))) { mut v =>
+        v.row("r", ui.Box { style: crisp(mut v, l), w: .Fixed { pt: 278.0 * l.k }, justify: .End }) { mut v =>
+            v.col("b", ui.Box { style: badge, w: .Hug }) { mut v => v.text("t", text, words) }
+        }
+    }
+}
+
+/// The still pixel wave behind the clock. Its 650 dots need several canvases.
+fn mesh(mut v: ui.View<pulse.Msg>, x: f32, middle: f32, k: f32, l: Look) {
+    let ink = l.accent(0u64)
+    for part in 0u64..5u64 {
+        v.col_at("mesh", part, place(box(x + 40.0 * k * part.to_f32(), middle - 38.0 * k, 40.0 * k, 76.0 * k))) { mut v =>
+            v.canvas("c", ui.Size { w: 40.0 * k, h: 76.0 * k }) { mut c, _ =>
+                for n in 0u64..10u64 {
+                    let t = (part * 10u64 + n).to_f32() / 49.0
+                    let wave = std.f32.sin(3.14159 * t)
+                    for m in 0u64..13u64 {
+                        let j = m.to_f32() - 6.0
+                        let phase = 6.28318 * t + j * 0.21
+                        let y = 38.0 + 12.0 * std.f32.sin(phase) + j * 3.6
+                        let off = j + 2.0 * std.f32.cos(phase)
+                        let light = 1.0 / (1.0 + off * off * 0.55)
+                        let alpha = wave * std.f32.sqrt(std.num.max(wave, 0.0)) * (0.16 + 0.78 * light)
+                        if alpha < 0.05 { continue }
+                        c.line(pulse.art.pt((n.to_f32() * 4.0 + 0.5) * k, y * k), pulse.art.pt((n.to_f32() * 4.0 + 3.3) * k, y * k), pulse.art.pen(ink.with_alpha(alpha), 2.6 * k, false))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The narrower clock with the weather beside it.
+fn weather_card(mut v: ui.View<pulse.Msg>, s: pulse.State, l: Look) {
+    let ink = l.accent(0u64)
+    if l.p.onyx { mesh(mut v, 148.0, 29.0, 0.4, l) }
+    let now = s.now
+    v.col("face", place(box(17.0, 10.0, 38.0, 38.0))) { mut v =>
+        v.canvas("c", ui.Size { w: 38.0, h: 38.0 }) { mut c, _ => pulse.art.clock(mut c, 38.0 / 48.0, now.hour, now.minute, now.second, ink, l.p.ink) }
+    }
+    let big = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 30.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    let small = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 13.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    v.col("time", place(box(65.0, 6.0, 150.0 * std.num.max(l.k, 1.0), 42.0 * std.num.max(l.k, 1.0)))) { mut v =>
+        v.row("n", ui.Box { style: crisp(mut v, l), w: .Hug, gap: 5.0 * l.k, align: .Baseline }) { mut v =>
+            v.text("v", time_text(now, s.cfg.twelve_hour), big)
+            if s.cfg.twelve_hour { v.text("u", if now.hour >= 12u64 { "PM" } else { "AM" }, small) }
+        }
+    }
+    let day = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 12.5 * l.k, face: ui.FACE_SEMIBOLD } })
+    let date = v.style(ui.Style { color: .Some(l.p.muted), font: ui.Font { size_pt: 12.5 * l.k } })
+    v.col("day", place(box(18.0, 49.0, 210.0 * std.num.max(l.k, 1.0), 20.0 * std.num.max(l.k, 1.0)))) { mut v =>
+        v.row("n", ui.Box { style: crisp(mut v, l), w: .Hug, gap: 7.0 * l.k, align: .Baseline }) { mut v =>
+            v.text("d", weekday(now.weekday), day)
+            v.text("m", "${month(now.month)} ${now.day}, ${now.year}", date)
+        }
+    }
+    let known = s.weather.at != 0u64
+    v.col("sky", place(box(234.0, 16.0, 44.0, 44.0))) { mut v =>
+        v.canvas("c", ui.Size { w: 44.0, h: 44.0 }) { mut c, _ => pulse.art.sky(mut c, if known { s.weather.code } else { -1i64 }, s.weather.night, ink, l.p.muted) }
+    }
+    let t = s.weather.temp
+    let degrees = if !known { "—" } else if t <= -0.5 { "-${pulse.readings.whole(-t)}°" } else { "${pulse.readings.whole(std.num.max(t, 0.0))}°" }
+    label(mut v, "temp", degrees, box(287.0, 8.0, 60.0, 36.0), Ink { k: l.k, color: l.p.ink, size: 26.0, bold: true })
+    label(mut v, "city", if known { s.weather.place.clone() } else { "Weather" }, box(345.0, 19.0, 78.0, 20.0), Ink { k: l.k, color: ink, size: if s.weather.place.len() > 11u64 { 11.0 } else { 14.0 }, bold: true, align: .Right })
+    let text = if known { if s.weather_failed { "Cached reading" } else { pulse.parse.condition(s.weather.code, s.weather.night) } } else if s.weather_failed { "Unavailable · Retrying" } else { "Checking weather…" }
+    label(mut v, "sum", text, box(288.0, 46.0, 140.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.5 })
+}
+
+fn clock_card(mut v: ui.View<pulse.Msg>, now: Now, twelve: bool, l: Look) {
+    let ink = l.accent(0u64)
+    if l.p.onyx { mesh(mut v, 188.0, 39.0, 0.62, l) }
+    v.col("face", place(box(20.0, 15.0, 48.0, 48.0))) { mut v =>
+        v.canvas("c", ui.Size { w: 48.0, h: 48.0 }) { mut c, _ => pulse.art.clock(mut c, 1.0, now.hour, now.minute, now.second, ink, l.p.ink) }
+    }
+    let big = v.style(ui.Style { color: .Some(l.p.ink), font: ui.Font { size_pt: 36.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    let small = v.style(ui.Style { color: .Some(ink), font: ui.Font { size_pt: 13.0 * l.k, face: ui.FACE_SEMIBOLD } })
+    v.col("time", place(box(80.0, 13.0, 150.0 * std.num.max(l.k, 1.0), 52.0 * std.num.max(l.k, 1.0)))) { mut v =>
+        v.row("n", ui.Box { style: crisp(mut v, l), w: .Hug, gap: 6.0 * l.k, align: .Baseline }) { mut v =>
+            v.text("v", time_text(now, twelve), big)
+            if twelve { v.text("u", if now.hour >= 12u64 { "PM" } else { "AM" }, small) }
+        }
+    }
+    label(mut v, "day", weekday(now.weekday), box(233.0, 13.0, 187.0, 26.0), Ink { k: l.k, color: if l.p.onyx { l.p.ink } else { ink }, size: 18.0, bold: true, align: .Right })
+    label(mut v, "date", "${month(now.month)} ${now.day}, ${now.year}", box(233.0, 40.0, 187.0, 22.0), Ink { k: l.k, color: l.p.muted, size: 14.0, align: .Right })
+}
+
+pub fn time_text(now: Now, twelve: bool) -> str {
+    let m = if now.minute < 10u64 { "0${now.minute}" } else { "${now.minute}" }
+    if !twelve { return if now.hour < 10u64 { "0${now.hour}:$m" } else { "${now.hour}:$m" } }
+    let h = now.hour % 12u64
+    "${if h == 0u64 { 12u64 } else { h }}:$m"
+}
+
+fn weekday(n: u64) -> str {
+    match n % 7u64 { 0u64 => "Sunday", 1u64 => "Monday", 2u64 => "Tuesday", 3u64 => "Wednesday", 4u64 => "Thursday", 5u64 => "Friday", _ => "Saturday" }
+}
+
+fn month(n: u64) -> str {
+    match n {
+        1u64 => "January", 2u64 => "February", 3u64 => "March", 4u64 => "April", 5u64 => "May", 6u64 => "June"
+        7u64 => "July", 8u64 => "August", 9u64 => "September", 10u64 => "October", 11u64 => "November", _ => "December"
+    }
+}
+
+fn meter_card(mut v: ui.View<pulse.Msg>, r: pulse.readings.Reading, design: pulse.art.Design, slot: u64, w: f32, l: Look) {
+    let ink = l.accent(slot)
+    if l.theme is .Afterglow && !(design is .Graph) {
+        // The last minute glows softly under the live dial.
+        v.col("trail", place(box(1.0, 96.0, w - 2.0, 88.0))) { mut v =>
+            v.canvas("c", ui.Size { w: w - 2.0, h: 88.0 }) { mut c, _ => c.set_alpha(0.38); pulse.art.graph(mut c, r.hist, w - 2.0, 88.0, 100.0, l.glide, ink, pulse.art.Palette { onyx: false, ..l.p }) }
+        }
+    }
+    if design is .Graph {
+        number(mut v, "value", pulse.readings.whole(r.value), "%", 20.0, 41.0, 38.0, l)
+        label(mut v, "sub", r.detail, box(20.0, 91.0, w - 40.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+        v.col("graph", place(box(20.0, 116.0, w - 40.0, 50.0))) { mut v =>
+            v.canvas("c", ui.Size { w: w - 40.0, h: 50.0 }) { mut c, _ => pulse.art.graph(mut c, r.hist, w - 40.0, 50.0, 100.0, l.glide, ink, l.p) }
+        }
+        return
+    }
+    let k: f32 = if l.p.onyx { 0.90 } else { 0.96 }
+    let side = 128.0 * k
+    let left = (w - side) / 2.0
+    let top: f32 = if l.p.onyx { 40.0 } else { 38.0 }
+    v.col("dial", place(box(left, top, side, side))) { mut v =>
+        v.canvas("c", ui.Size { w: side, h: side }) { mut c, _ => pulse.art.dial(mut c, design, r.value, ink, l.p, k) }
+    }
+    let text = if r.value < 0.0 { "—" } else { "${pulse.readings.whole(r.value)}%" }
+    if design is .Speedometer {
+        for i in 0u64..5u64 {
+            let at = pulse.art.polar(left + side / 2.0, top + side / 2.0, 33.0 * k, 142.0 + 64.0 * i.to_f32())
+            label(mut v, "n$i", "${25u64 * i}", box(at.x - 10.0, at.y - 6.0, 20.0, 12.0), Ink { k: l.k, color: l.p.ink, size: 8.5 * k, bold: true, align: .Center })
+        }
+        label(mut v, "value", text, box(left, top + 86.0 * k, side, 32.0), Ink { k: l.k, color: l.p.ink, size: 24.0 * k, bold: true, align: .Center })
+    } else {
+        label(mut v, "value", text, box(left, top + 38.0 * k, side, 36.0), Ink { k: l.k, color: l.p.ink, size: 27.0 * k, bold: true, align: .Center })
+        label(mut v, "used", "USED", box(left, top + 75.0 * k, side, 14.0), Ink { k: l.k, color: l.p.muted, size: 10.0 * k, bold: true, align: .Center })
+    }
+    label(mut v, "sub", r.detail, box(10.0, 157.0, w - 20.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0, align: .Center })
+}
+
+/// Splits "12.3 MB" into its number and its unit.
+fn split_size(bytes: f64, bits: bool) -> (str, str) {
+    let text = pulse.readings.speed(bytes, bits)
+    let parts = text.split(" ")
+    if parts.len() == 2u64 { (parts[0u64].clone(), parts[1u64].clone()) } else { (text, "") }
+}
+
+fn network_card(mut v: ui.View<pulse.Msg>, r: pulse.readings.Readings, address: str, l: Look) {
+    let link = pulse.readings.link_text(r.link)
+    let name = if link.is_empty() { r.adapter.clone() } else { "${r.adapter} · $link" }
+    status(mut v, if address.is_empty() { name } else { "$name   ·   $address" }, if r.adapter == "Not connected" { l.p.red } else if l.p.onyx { l.accent(2u64) } else { l.p.muted }, l)
+    fill(mut v, "rule", box(221.0, 53.0, 1.0, 106.0), l.p.rule, 0.0)
+    for side in 0u64..2u64 {
+        let x = 20.0 + 214.0 * side.to_f32()
+        let ink = l.accent(if side == 0u64 { 2u64 } else { 0u64 })
+        let r0 = if side == 0u64 { r.down.value } else { r.up.value }
+        let (n, unit) = split_size(r0, l.bits)
+        label(mut v, "l$side", if side == 0u64 { "↓  Download" } else { "↑  Upload" }, box(x, 48.0, 188.0, 20.0), Ink { k: l.k, color: ink, size: 14.0, bold: true })
+        number(mut v, "n$side", n, unit, x, 66.0, 31.0, l)
+        v.col("g$side", place(box(x, 114.0, 188.0, 51.0))) { mut v =>
+            v.canvas("c", ui.Size { w: 188.0, h: 51.0 }) { mut c, _ =>
+                if side == 0u64 { pulse.art.graph(mut c, r.down.hist, 188.0, 51.0, std.num.max(r.down.peak() * 1.08, 1024.0), l.glide, ink, l.p) }
+                else { pulse.art.graph(mut c, r.up.hist, 188.0, 51.0, std.num.max(r.up.peak() * 1.08, 1024.0), l.glide, ink, l.p) }
+            }
+        }
+    }
+}
+
+/// Pinned drives first, then the others in letter order.
+pub fn drive_order(r: pulse.readings.Readings, pins: Vec<str>, by_activity: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if by_activity {
+        for i in 0u64..r.drives.len() { out.push(i) }
+        out.sort_by { (a: u64, b: u64) -> Ordering => if r.drives[b].busy > r.drives[a].busy { .Greater } else if r.drives[b].busy == r.drives[a].busy { .Equal } else { .Less } }
+        return out
+    }
+    for p in pins { for i in 0u64..r.drives.len() { if r.drives[i].letter == p && !out.contains(i) { out.push(i) } } }
+    for i in 0u64..r.drives.len() { if !out.contains(i) { out.push(i) } }
+    out
+}
+
+/// Drives that are over 90% full with less than 5 GB left, the tightest first: "O: 1.3 GB left".
+pub fn nearly_full(r: pulse.readings.Readings) -> str {
+    let worst = ""
+    let least: u64 = 5368709120u64
+    for d in r.drives { if d.used_percent() > 90.0 && d.free < least { least = d.free; worst = "${d.letter} ${pulse.readings.size(d.free.to_f64())} left" } }
+    worst
+}
+
+pub fn busy_text(x: f64) -> str { if x < 0.0 { "" } else if x < 1.0 { "<1% active" } else { "${pulse.readings.whole(std.num.min(x, 100.0))}% active" } }
+
+fn drives_card(mut v: ui.View<pulse.Msg>, r: pulse.readings.Readings, pins: Vec<str>, page: u64, l: Look) {
+    let order = drive_order(r, pins, false)
+    let pages = (order.len() + 2u64) / 3u64
+    let at = if pages == 0u64 { 0u64 } else { page % pages }
+    if pages > 1u64 { label(mut v, "status", "Next   ${at + 1u64} / $pages  ›", box(300.0, 17.0, 122.0, 20.0), Ink { k: l.k, color: l.accent(5u64), size: 12.0, bold: true, align: .Right }) }
+    let tight = nearly_full(r)
+    let speed = if tight.is_empty() { "Read ${pulse.readings.speed(r.read_bytes, false)}    Write ${pulse.readings.speed(r.write_bytes, false)}" } else { tight.clone() }
+    label(mut v, "speed", speed, box(118.0, 17.0, 200.0, 18.0), Ink { k: l.k, color: if tight.is_empty() { l.p.muted } else { l.p.red }, size: 12.0, bold: !tight.is_empty() })
+    for i in 0u64..3u64 {
+        let ix = at * 3u64 + i
+        if ix >= order.len() { break }
+        let .Some(d) = r.drives.get_view(order[ix]) else { break }
+        let y = 49.0 + 43.0 * i.to_f32()
+        let used = d.used_percent()
+        label(mut v, "a$i", d.letter, box(20.0, y, 34.0, 20.0), Ink { k: l.k, color: l.p.ink, size: 14.0, bold: true })
+        label(mut v, "b$i", "${pulse.readings.fixed1(used)}% used", box(55.0, y, 100.0, 20.0), Ink { k: l.k, color: l.p.ink, size: 13.0, bold: true })
+        label(mut v, "h$i", busy_text(d.busy), box(158.0, y, 84.0, 20.0), Ink { k: l.k, color: l.accent(5u64), size: 12.5, bold: true })
+        label(mut v, "c$i", "${pulse.readings.size(d.free.to_f64())} free of ${pulse.readings.size(d.total.to_f64())}", box(236.0, y, 186.0, 20.0), Ink { k: l.k, color: l.p.muted, size: 13.0, align: .Right })
+        fill(mut v, "d$i", box(20.0, y + 24.0, 402.0, 5.0), l.p.rule, 3.0)
+        let ink = if used >= 95.0 { l.p.red } else if used >= 90.0 { l.p.amber } else { l.accent(5u64) }
+        let long = std.num.max(402.0 * (used / 100.0).to_f32(), 5.0)
+        fill(mut v, "e$i", box(20.0, y + 24.0, long, 5.0), ink, 3.0)
+    }
+}
+
+fn quality_card(mut v: ui.View<pulse.Msg>, q: pulse.slow.Quality, l: Look) {
+    let ink = l.accent(2u64)
+    let last = q.last()
+    let state = if q.failed { "Probe unavailable" } else if q.samples.is_empty() { "Measuring…" } else if last < 0.0 { "No reply" } else { "Live   ·   1.1.1.1" }
+    status(mut v, state, if q.failed || (last < 0.0 && !q.samples.is_empty()) { l.p.red } else { ink }, l)
+    let names: [str; 3] = ["Ping", "Jitter", "Packet loss"]
+    for i in 0u64..3u64 {
+        let x = 20.0 + 137.0 * i.to_f32()
+        let n = if i == 0u64 { last } else if i == 1u64 { q.jitter() } else { q.loss() }
+        let text = if q.failed || n < 0.0 { "—" } else if i == 2u64 { "${pulse.readings.fixed1(n)}%" } else { "${pulse.readings.whole(n)} ms" }
+        if i > 0u64 { fill(mut v, "r$i", box(x - 13.0, 48.0, 1.0, 38.0), l.p.rule, 0.0) }
+        label(mut v, "k$i", names[i], box(x, 45.0, 110.0, 16.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+        label(mut v, "v$i", text, box(x - 1.0, 59.0, 124.0, 30.0), Ink { k: l.k, color: l.p.ink, size: 23.0, bold: true })
+    }
+    let peak: f64 = 50.0
+    for s in q.samples { peak = std.num.max(peak, s) }
+    v.col("bars", place(box(20.0, 94.0, 401.0, 29.0))) { mut v =>
+        v.canvas("c", ui.Size { w: 401.0, h: 29.0 }) { mut c, _ =>
+            for i in 0u64..pulse.slow.PINGS {
+                let have = i + q.samples.len() >= pulse.slow.PINGS
+                let s = if have { q.samples[i + q.samples.len() - pulse.slow.PINGS] } else { 0.0 }
+                let h = if !have { 2.0 } else if s < 0.0 { 28.0 } else { std.num.max(3.0, (28.0 * s / peak).to_f32()) }
+                let tone = if s < 0.0 { l.p.red } else { ink }
+                let x = 16.85 * i.to_f32() + 6.5
+                c.line(pulse.art.pt(x, 28.0), pulse.art.pt(x, 28.0 - h), pulse.art.pen(tone.with_alpha(if have { 0.9 } else { 0.18 }), 13.0, false))
+            }
+        }
+    }
+    label(mut v, "foot", "${q.samples.len()} / 24 probes    ·    Every 5s", box(20.0, 128.0, 400.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 11.5 })
+}
+
+fn triple_card(mut v: ui.View<pulse.Msg>, t: pulse.slow.Triple, names: [str; 3], slot: u64, l: Look) {
+    status(mut v, t.status, if t.failed { l.p.red } else if t.warn { l.p.amber } else { l.accent(slot) }, l)
+    for i in 0u64..3u64 {
+        let x = 20.0 + 138.0 * i.to_f32()
+        let text = if i == 0u64 { t.a.clone() } else if i == 1u64 { t.b.clone() } else { t.c.clone() }
+        let n: u64 = 0u64
+        for _ in text.chars() { n += 1u64 }
+        if i > 0u64 { fill(mut v, "r$i", box(x - 13.0, 55.0, 1.0, 48.0), l.p.rule, 0.0) }
+        label(mut v, "k$i", names[i], box(x, 51.0, 122.0, 16.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+        label(mut v, "v$i", text, box(x - 1.0, 71.0, 124.0, 32.0), Ink { k: l.k, color: l.p.ink, size: if n > 9u64 { 16.0 } else if n > 6u64 { 20.0 } else { 24.0 }, bold: true })
+    }
+    fill(mut v, "line", box(20.0, 116.0, 402.0, 1.0), l.p.rule, 0.0)
+    label(mut v, "foot", t.foot, box(20.0, 128.0, 390.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+}
+
+/// The local time of a moment within the last day: "10:09 AM".
+pub fn clock_at(now: Now, at: u64, twelve: bool) -> str {
+    let back = if now.unix > at { (now.unix - at + 30u64) / 60u64 % 1440u64 } else { 0u64 }
+    let m = (now.hour * 60u64 + now.minute + 1440u64 - back) % 1440u64
+    let then = Now { hour: m / 60u64, minute: m % 60u64, ..now }
+    "${time_text(then, twelve)}${if twelve { if then.hour >= 12u64 { " PM" } else { " AM" } } else { "" }}"
+}
+
+fn plan_dial(mut v: ui.View<pulse.Msg>, i: u64, d: pulse.slow.Dial, x: f32, w: f32, design: pulse.art.Design, now: u64, busy: bool, l: Look) {
+    let used = match d.quota { .Some(q) => q.used, .None => -1.0 }
+    let ink = l.accent(if d.claude { 1u64 } else { 0u64 })
+    let side = std.num.min(128.0, w - 5.0)
+    let k = side / 128.0
+    let soft = v.style(ui.Style { opacity: if d.cached { 0.5 } else { 1.0 }, group_opacity: d.cached })
+    v.col_at("p", i, place(box(x, 54.0, w, 191.0))) { mut v =>
+        v.stack("s", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 191.0 } }) { mut v =>
+            v.stack("d", ui.Box { style: soft, w: .Fixed { pt: w }, h: .Fixed { pt: 150.0 } }) { mut v =>
+                v.col("dial", place(box((w - side) / 2.0, 22.0 + (128.0 - side) / 2.0, side, side))) { mut v =>
+                    v.canvas("c", ui.Size { w: side, h: side }) { mut c, _ => pulse.art.dial(mut c, design, used, ink, l.p, k) }
+                }
+                let top = 22.0 + (128.0 - side) / 2.0
+                let text = if used < 0.0 { "—" } else { "${pulse.readings.whole(used)}%" }
+                label(mut v, "v", text, box(0.0, top + (if design is .Speedometer { 86.0 } else { 44.0 }) * k, w, 30.0), Ink { k: l.k, color: l.p.ink, size: (if design is .Speedometer { 24.0 } else { 27.0 }) * k, bold: true, align: .Center })
+            }
+            let name = if d.minutes == 0u64 { if busy { "Checking…" } else { "Unavailable" } } else if d.minutes == 300u64 { "5-hour limit" } else { "${pulse.slow.Quota { minutes: d.minutes, used: 0.0 }.title()} limit" }
+            label(mut v, "t", name, box(0.0, 142.0 + 8.0, w, 18.0), Ink { k: l.k, color: l.p.ink, size: 12.0, bold: true, align: .Center })
+            let left = match d.quota {
+                .Some(q) => if q.reset > now { "${if d.cached { "Cached · " } else { "Reset in " }}${pulse.slow.until(q.reset, now)}" } else if d.cached { "Cached" } else { "" }
+                .None => if busy { if d.minutes == 0u64 { "" } else { "Checking…" } } else { "Retry later" }
+            }
+            label(mut v, "r", left, box(0.0, 169.0, w, 18.0), Ink { k: l.k, color: l.p.muted, size: 11.5, align: .Center })
+        }
+    }
+}
+
+/// The names of the providers, one dial for each limit, and when they were read. The clicks are handled in `plan_click`.
+fn plans_card(mut v: ui.View<pulse.Msg>, s: pulse.State, design: pulse.art.Design, l: Look) {
+    let p = s.plans
+    let now = s.now.unix
+    if s.cfg.plan_private {
+        label(mut v, "hidden", "Usage hidden", box(0.0, 110.0, 442.0, 28.0), Ink { k: l.k, color: l.p.ink, size: 20.0, bold: true, align: .Center })
+        label(mut v, "how", "Settings, Connections shows it again", box(0.0, 148.0, 442.0, 20.0), Ink { k: l.k, color: l.p.muted, size: 13.0, align: .Center })
+        return
+    }
+    if !s.cfg.codex && !s.cfg.claude {
+        label(mut v, "none", "No plan connected", box(0.0, 99.0, 442.0, 28.0), Ink { k: l.k, color: l.p.ink, size: 20.0, bold: true, align: .Center })
+        fill(mut v, "button", box(103.0, 144.0, 236.0, 38.0), l.accent(0u64).with_alpha(0.15), 10.0)
+        label(mut v, "set", "Set up plan usage", box(103.0, 153.0, 236.0, 22.0), Ink { k: l.k, color: l.accent(0u64), size: 15.0, bold: true, align: .Center })
+        return
+    }
+    let shape = if design is .Graph | .Strip | .Rings { pulse.art.Design.Speedometer } else { design }
+    for i in 0u64..3u64 {
+        let one = pulse.art.Design.at(i + 1u64)
+        let x = 320.0 + 35.0 * i.to_f32()
+        if one == shape { fill(mut v, "on", box(x + 1.0, 11.0, 32.0, 27.0), if l.p.onyx { l.p.chip } else { l.p.ink.with_alpha(0.13) }, 8.0) }
+        v.col_at("mark", i, place(box(x + 7.0, 14.0, 20.0, 20.0))) { mut v =>
+            v.canvas("c", ui.Size { w: 20.0, h: 20.0 }) { mut c, _ => pulse.art.dial_mark(mut c, one, l.p.ink.with_alpha(if one == shape { 1.0 } else { 0.58 })) }
+        }
+    }
+    fill(mut v, "top", box(20.0, 47.0, 402.0, 1.0), l.p.rule, 0.0)
+    let list = p.dials(s.cfg.codex, s.cfg.claude, now)
+    let w = 418.0 / list.len().to_f32()
+    for claude in [false, true] {
+        let first = list.len()
+        let count: u64 = 0u64
+        for i in 0u64..list.len() { if list[i].claude == claude { first = std.num.min(first, i); count += 1u64 } }
+        if count == 0u64 { continue }
+        let x = 12.0 + w * first.to_f32()
+        label(mut v, if claude { "g2" } else { "g1" }, if claude { "Claude" } else { "ChatGPT" }, box(x, 55.0, w * count.to_f32(), 20.0), Ink { k: l.k, color: l.accent(if claude { 1u64 } else { 0u64 }), size: 14.0, bold: true, align: .Center })
+        if first > 0u64 { fill(mut v, "between", box(x, 62.0, 1.0, 170.0), l.p.rule, 0.0) }
+    }
+    let busy = (s.busy[4u64] && s.cfg.codex) || (s.busy[5u64] && s.cfg.claude)
+    for i in 0u64..list.len() { plan_dial(mut v, i, list[i], 12.0 + w * i.to_f32(), w, shape, now, s.busy[if list[i].claude { 5u64 } else { 4u64 }], l) }
+    fill(mut v, "line", box(20.0, 247.0, 402.0, 1.0), l.p.rule, 0.0)
+    let paused = s.cfg.claude && !s.cfg.claude_tested
+    let issue = paused || (s.cfg.codex && p.codex_failed) || (s.cfg.claude && p.claude_failed)
+    let at: u64 = if !s.cfg.codex { p.claude_at } else if !s.cfg.claude { p.codex_at } else { std.num.min(p.codex_at, p.claude_at) }
+    let text = if busy { "Updating limits…" } else if paused { "Claude paused · test it in Settings" } else if issue { "Refresh failed · check readings" } else if at == 0u64 { "Waiting for readings" } else { "Updated ${clock_at(s.now, at, s.cfg.twelve_hour)}" }
+    fill(mut v, "dot", box(20.0, 263.0, 6.0, 6.0), if issue { l.p.amber } else { l.accent(0u64) }, 3.0)
+    label(mut v, "state", text, box(34.0, 257.0, 270.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+    let last = std.num.max(if s.cfg.codex { p.codex_at } else { 0u64 }, if s.cfg.claude { p.claude_at } else { 0u64 })
+    let again = if busy { "Checking…" } else if now < last + 30u64 { "Wait ${last + 30u64 - now}s" } else { "↻  Refresh" }
+    label(mut v, "again", again, box(322.0, 257.0, 100.0, 18.0), Ink { k: l.k, color: l.p.ink, size: 12.0, bold: true, align: .Right })
+}
+
+/// What a device card shows now, also before it is set up.
+pub fn device_reading(s: pulse.State, slot: u64) -> pulse.slow.Triple {
+    let d = s.cfg.device(slot)
+    if !d.ready() { return pulse.slow.Triple { status: "Not set up", foot: "Click to connect a NAS or another computer" } }
+    if !d.on { return pulse.slow.Triple { status: "Paused", foot: "Turned off in Settings, Connections" } }
+    s.remotes[slot].card.clone()
+}
+
+/// Models from Ollama when the owner allows it, otherwise the programs that compute on the graphics card.
+pub fn ai_reading(s: pulse.State) -> pulse.slow.Triple {
+    let t = s.ai.clone()
+    if !s.cfg.ai {
+        let n = s.compute.len()
+        t = pulse.slow.Triple { status: if n == 0u64 { "No compute detected" } else { "Compute active" }, a: "$n", foot: if n == 0u64 { "No active CUDA or compute engine reported" } else { "" } }
+        for i in 0u64..std.num.min(n, 3u64) { t.foot = "${t.foot}${if i == 0u64 { "" } else { "    ·    " }}${s.compute[i].replace("|", "   ")}" }
+    }
+    t.b = if s.r.vram_gib < 0.0 { "—" } else { "${pulse.readings.fixed1(s.r.vram_gib)} GiB" }
+    t.c = if s.r.watts < 0.0 { "—" } else { "${pulse.readings.whole(s.r.watts)} W" }
+    t
+}
+
+/// A single line: name, value and a bar.
+fn strip_card(mut v: ui.View<pulse.Msg>, r: pulse.readings.Reading, w: f32, slot: u64, l: Look) {
+    let ink = pulse.art.heat(l.p, l.accent(slot), r.value)
+    label(mut v, "value", if r.value < 0.0 { "—" } else { "${pulse.readings.whole(r.value)}%" }, box(w - 90.0, 12.0, 72.0, 28.0), Ink { k: l.k, color: l.p.ink, size: 21.0, bold: true, align: .Right })
+    if w > 300.0 { label(mut v, "sub", r.detail, box(150.0, 19.0, w - 250.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0, align: .Right }) }
+    // The last minute, over dashed lines at half and full.
+    v.col("line", place(box(18.0, 43.0, w - 36.0, 25.0))) { mut v =>
+        v.canvas("c", ui.Size { w: w - 36.0, h: 25.0 }) { mut c, _ =>
+            for y in [1.0f32, 13.0] { let x: f32 = 0.0; while x < w - 40.0 { c.line(pulse.art.pt(x, y), pulse.art.pt(x + 4.0, y), pulse.art.pen(l.p.rule, 1.0, false)); x += 9.0 } }
+            pulse.art.graph(mut c, r.hist, w - 36.0, 25.0, 100.0, l.glide, ink, pulse.art.Palette { onyx: false, ..l.p })
+            if r.value >= 0.0 && l.glide <= 0.0 { pulse.art.disc(mut c, w - 39.0, 24.0 - std.num.min(r.value / 100.0, 1.0).to_f32() * 23.0, 2.6, ink) }
+        }
+    }
+}
+
+fn bar(mut v: ui.View<pulse.Msg>, key: str, at: ui.Rect, value: f64, ink: ui.Color, l: Look) {
+    fill(mut v, "$key-a", at, l.p.faint(), at.h / 2.0)
+    if value > 0.0 { fill(mut v, "$key-b", box(at.x, at.y, std.num.max(at.w * (std.num.min(value, 100.0) / 100.0).to_f32(), at.h), at.h), ink, at.h / 2.0) }
+}
+
+/// CPU, memory, GPU and VRAM as four rings on one card.
+fn rings_card(mut v: ui.View<pulse.Msg>, s: pulse.State, l: Look) {
+    for i in 0u64..4u64 {
+        let card = [pulse.config.Card.Cpu, .Memory, .Gpu, .Vram][i]
+        let r = s.meter(card)
+        let x = 18.0 + 104.0 * i.to_f32()
+        v.col_at("ring", i, place(box(x + 6.0, 46.0, 82.0, 82.0))) { mut v =>
+            v.canvas("c", ui.Size { w: 82.0, h: 82.0 }) { mut c, _ => pulse.art.dial(mut c, .Ring, r.value, l.accent(slot_of(card)), l.p, 0.64) }
+        }
+        label(mut v, "v$i", if r.value < 0.0 { "—" } else { "${pulse.readings.whole(r.value)}%" }, box(x + 6.0, 76.0, 82.0, 24.0), Ink { k: l.k, color: l.p.ink, size: 17.0, bold: true, align: .Center })
+        label(mut v, "n$i", short(card), box(x, 134.0, 94.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0, bold: true, align: .Center })
+    }
+}
+
+pub fn slot_of(card: pulse.config.Card) -> u64 { match card { .Memory => 1u64, .Network | .Quality | .Health | .Plans => 2u64, .Ai => 1u64, .Gpu => 3u64, .Vram => 4u64, .Drives | .Sensors => 5u64, _ => 0u64 } }
+
+pub fn short(card: pulse.config.Card) -> str { match card { .Memory => "RAM", .Drives => "Fullest drive", .Quality => "Ping", .Sensors => "CPU temp", _ => card.label() } }
+
+/// The first three letters of a day or a month.
+fn start_of(name: str) -> str { let out = ""; let n: u64 = 0u64; for c in name.chars() { if n < 3u64 { std.text.push_scalar(mut out, c) }; n += 1u64 }; out }
+
+/// A small tile: the name above one value. Used by the Dock and by small Bento tiles.
+fn compact_card(mut v: ui.View<pulse.Msg>, s: pulse.State, card: pulse.config.Card, w: f32, l: Look) {
+    let title = short(card)
+    let text = match card {
+        .Cpu | .Memory | .Gpu | .Vram => { let x = s.meter(card).value; if x < 0.0 { "—" } else { "${pulse.readings.whole(x)}%" } }
+        .Clock => { title = "${start_of(weekday(s.now.weekday))}, ${start_of(month(s.now.month))} ${s.now.day}"; "${time_text(s.now, s.cfg.twelve_hour)}${if s.cfg.twelve_hour { if s.now.hour >= 12u64 { " PM" } else { " AM" } } else { "" }}" }
+        .Quality => if s.quality.failed || s.quality.samples.is_empty() { "—" } else if s.quality.last() < 0.0 { "No reply" } else { "${pulse.readings.whole(s.quality.last())} ms" }
+        .Network => { title = "↑ ${pulse.readings.speed(s.r.up.value, s.cfg.bits)}"; "↓ ${pulse.readings.speed(s.r.down.value, s.cfg.bits)}" }
+        .Drives => {
+            let most: f64 = -1.0
+            let name = ""
+            for d in s.r.drives { if d.used_percent() > most { most = d.used_percent(); name = d.letter.clone() } }
+            if most < 0.0 { "—" } else { "$name  ${pulse.readings.whole(most)}%" }
+        }
+        .Sensors => s.sensors.temp.clone()
+        .Top => if s.top.is_empty() { "—" } else { s.top[0u64].split("|")[0u64].clone() }
+        .Health => if s.health.failed { "—" } else if s.health.warn { "Check disks" } else { "Healthy" }, .Ai => ai_reading(s).status.clone()
+        .Nas | .Dev2 | .Dev3 | .Dev4 => { title = s.cfg.title(card); device_reading(s, card.device() ?? 0u64).status.clone() }
+        .Plans => {
+            let list = s.plans.dials(s.cfg.codex, s.cfg.claude, s.now.unix)
+            // The fuller of the short limits says the most in one line.
+            let text = if s.cfg.plan_private { "Hidden" } else if list.is_empty() { "Not set up" } else { "—" }
+            let most: f64 = -1.0
+            if !s.cfg.plan_private { for d in list { if d.quota is .Some(q) && q.used > most { most = q.used; text = "${if d.claude { "Claude" } else { "ChatGPT" }} ${pulse.readings.whole(q.used)}%" } } }
+            text
+        }
+    }
+    let n: u64 = 0u64
+    for _ in text.chars() { n += 1u64 }
+    let size: f32 = std.num.min(if n > 12u64 { 14.0 } else if n > 8u64 { 17.0 } else { 22.0 }, std.num.max(12.0, (w - 32.0) / (0.62 * n.to_f32())))
+    label(mut v, "title", title, box(16.0, 10.0, w - 32.0, 18.0), Ink { k: l.k, color: l.accent(slot_of(card)), size: 12.0, bold: true })
+    label(mut v, "value", text, box(15.0, 28.0 + (22.0 - size) * 0.8, w - 26.0, 32.0), Ink { k: l.k, color: l.p.ink, size: size, bold: true })
+}
+
+/// The last minute of one meter, opened in place with Alt and a click.
+fn history_card(mut v: ui.View<pulse.Msg>, s: pulse.State, card: pulse.config.Card, y: f32, tall: f32, l: Look) {
+    let r = s.meter(card)
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for x in r.hist { if x >= 0.0 { sum += x; n += 1.0 } }
+    label(mut v, "ht", card.label(), box(20.0, y + 16.0, 110.0, 22.0), Ink { k: l.k, color: l.accent(slot_of(card)), size: 16.0, bold: true })
+    let text = if n == 0.0 { "Waiting for readings" } else { "${pulse.readings.whole(r.value)}%    ·    Avg ${pulse.readings.whole(sum / n)}%    ·    Peak ${pulse.readings.whole(r.peak())}%" }
+    label(mut v, "hv", text, box(132.0, y + 17.0, 290.0, 20.0), Ink { k: l.k, color: l.p.ink, size: 13.0, bold: true, align: .Right })
+    v.col("hg", place(box(20.0, y + 52.0, 402.0, tall))) { mut v =>
+        v.canvas("c", ui.Size { w: 402.0, h: tall }) { mut c, _ => pulse.art.graph(mut c, r.hist, 402.0, tall, 100.0, l.glide, l.accent(slot_of(card)), l.p) }
+    }
+    if y == 0.0 { label(mut v, "hs", r.detail, box(20.0, 186.0, 402.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0 }) }
+}
+
+fn focus_card(mut v: ui.View<pulse.Msg>, s: pulse.State, l: Look) {
+    for i in 0u64..4u64 {
+        let card = [pulse.config.Card.Cpu, .Memory, .Gpu, .Vram][i]
+        let r = s.meter(card)
+        let x = 22.0 + 104.0 * i.to_f32()
+        label(mut v, "n$i", short(card), box(x, 12.0, 90.0, 18.0), Ink { k: l.k, color: l.accent(slot_of(card)), size: 12.0, bold: true })
+        label(mut v, "v$i", if r.value < 0.0 { "—" } else { "${pulse.readings.whole(r.value)}%" }, box(x - 1.0, 28.0, 90.0, 34.0), Ink { k: l.k, color: l.p.ink, size: 25.0, bold: true })
+        bar(mut v, "b$i", box(x, 68.0, 84.0, 3.0), r.value, l.accent(slot_of(card)), l)
+    }
+    if s.open is .Some(card) { history_card(mut v, s, card, 81.0, 74.0, l) }
+}
+
+fn sensors_card(mut v: ui.View<pulse.Msg>, s: pulse.State, l: Look) {
+    let t = s.sensors
+    let line = Ink { k: l.k, color: l.p.ink, size: 15.0, bold: true }
+    label(mut v, "a", "CPU      ${t.temp}     ·     Package  ${t.power}", box(20.0, 52.0, 402.0, 22.0), line)
+    label(mut v, "b", "GPU      ${if s.r.gpu.detail.is_empty() { "—" } else { s.r.gpu.detail.clone() }}", box(20.0, 80.0, 402.0, 22.0), line)
+    label(mut v, "c", "Fan      ${t.fan}", box(20.0, 108.0, 402.0, 22.0), line)
+    label(mut v, "d", if t.found { "From ${t.source}" } else { "Run LibreHardwareMonitor to see the CPU temperature" }, box(20.0, 137.0, 402.0, 18.0), Ink { k: l.k, color: l.p.muted, size: 12.0 })
+}
+
+fn body(mut v: ui.View<pulse.Msg>, s: pulse.State, slot: pulse.board.Slot, l: Look) {
+    let card = slot.card
+    match slot.face {
+        .Compact => { compact_card(mut v, s, card, slot.w, l); return }
+        .History => { history_card(mut v, s, card, 0.0, 126.0, l); return }
+        .Focus => { focus_card(mut v, s, l); return }
+        .Full => {}
+    }
+    let design = s.cfg.design_for(card)
+    let tone = slot_of(card)
+    match card {
+        .Clock => { if s.cfg.weather { weather_card(mut v, s, l) } else { clock_card(mut v, s.now, s.cfg.twelve_hour, l) } }
+        .Cpu | .Memory | .Gpu | .Vram => {
+            let icon: pulse.art.Icon = match card { .Memory => .Memory, .Gpu => .Gpu, .Vram => .Vram, _ => .Cpu }
+            header(mut v, icon, if design is .Rings { "System" } else { card.label() }, tone, l)
+            match design {
+                .Rings => rings_card(mut v, s, l)
+                .Strip => strip_card(mut v, s.meter(card), slot.w, tone, l)
+                _ => meter_card(mut v, s.meter(card), design, tone, slot.w, l)
+            }
+        }
+        .Network => { header(mut v, .Network, "Network", 2u64, l); network_card(mut v, s.r, s.address, l) }
+        .Drives => { header(mut v, .Drives, "Drives", 5u64, l); drives_card(mut v, s.r, s.cfg.pins, s.page, l) }
+        .Quality => { header(mut v, .Network, "Internet quality", 2u64, l); quality_card(mut v, s.quality, l) }
+        .Health => { header(mut v, .Health, "Disk health", 2u64, l); triple_card(mut v, s.health, ["Physical disks", "Highest temp", "Highest wear"], 2u64, l) }
+        .Ai => { header(mut v, .Ai, "AI workloads", 1u64, l); triple_card(mut v, ai_reading(s), [if s.cfg.ai { "Models loaded" } else { "Compute apps" }, "GPU memory", "Board power"], 1u64, l) }
+        .Nas | .Dev2 | .Dev3 | .Dev4 => {
+            let slot = card.device() ?? 0u64
+            header(mut v, .Nas, s.cfg.title(card), 0u64, l)
+            triple_card(mut v, device_reading(s, slot), if s.cfg.device(slot).storage { ["Volume 1 used", "Volume 2 used", "CPU temp"] } else { ["CPU", "Memory", "Disk used"] }, 0u64, l)
+        }
+        .Sensors => { header(mut v, .Cpu, "Hardware", 5u64, l); sensors_card(mut v, s, l) }
+        .Plans => {
+            header(mut v, .Plan, "Plan usage", 2u64, l)
+            plans_card(mut v, s, design, l)
+        }
+        .Top => {
+            header(mut v, .List, ["Top CPU", "Top memory", "Top GPU", "Top data moved"][std.num.min(s.cfg.rank, 3u64)], 0u64, l)
+            for i in 0u64..std.num.min(s.top.len(), 5u64) {
+                let a = s.top[i].split("|")
+                if a.len() != 3u64 { continue }
+                let y = 50.0 + 25.0 * i.to_f32()
+                label(mut v, "p$i", a[0u64], box(20.0, y, 220.0, 20.0), Ink { k: l.k, color: l.p.ink, size: 14.0 })
+                label(mut v, "c$i", a[1u64], box(240.0, y, 72.0, 20.0), Ink { k: l.k, color: l.p.ink, size: 14.0, bold: true, align: .Right })
+                label(mut v, "m$i", a[2u64], box(322.0, y, 100.0, 20.0), Ink { k: l.k, color: l.p.muted, size: 14.0, align: .Right })
+            }
+        }
+    }
+}
+
+/// A flat layer over the whole card.
+fn layer(mut v: ui.View<pulse.Msg>, key: str, w: f32, h: f32, inset: f32, st: ui.Style) {
+    let style = v.style(st)
+    v.col(key, place(box(inset, inset, w - 2.0 * inset, h - 2.0 * inset))) { mut v => v.rect("r", ui.Box { style: style, w: .Fixed { pt: w - 2.0 * inset }, h: .Fixed { pt: h - 2.0 * inset } }) }
+}
+
+/// What lies behind a card's content: the softened desktop picture, glass reflections or a carbon weave.
+fn surface(mut v: ui.View<pulse.Msg>, s: pulse.State, slot: pulse.board.Slot, l: Look) {
+    let w = slot.w
+    let h = slot.h
+    let solid = 1.0 - l.glass
+    let picture = l.theme.needs_wall() && !s.image.is_none() && s.wall_w > 0.0
+    if picture && (l.theme is .Frost || solid > 0.0) {
+        // The picture is as large as on the desktop, moved so that this card shows the part behind it.
+        let iw = s.wall_w / slot.k
+        let ih = s.wall_h / slot.k
+        let fade = v.style(ui.Style { opacity: if l.theme is .Glass { solid } else { 1.0 } })
+        let x = -(s.wall_x + slot.x) / slot.k
+        let y = -(s.wall_y + slot.y) / slot.k
+        v.col("wall", ui.Box { w: .Fixed { pt: iw }, h: .Fixed { pt: ih }, pad: ui.Insets { left: x, top: y } }) { mut v => v.image_styled("i", ui.Size { w: iw, h: ih }, s.image, fade) }
+    }
+    match l.theme {
+        .Blood => {
+            let full = if slot.card.is_meter() && h > 100.0 && !(slot.face is .Focus | .History) { s.meter(slot.card).value } else { -1.0 }
+            let phase = 0.9 * s.now.second.to_f32() + 0.9 * l.glide
+if full >= 0.0 { v.canvas("blood", ui.Size { w: w, h: h }) { mut c, _ => pulse.art.liquid(mut c, w, h, full, phase) } }
+        }
+        .Frost => layer(mut v, "tint", w, h, 0.0, ui.Style { bg: .Some(if picture { pulse.art.hex(0x19203Cu32, if touched(s, slot) { 0.54 } else { 0.6 }) } else { l.p.card }), radius: l.p.radius })
+        .Glass => {
+            if !picture { layer(mut v, "prism", w, h, 0.0, ui.Style { bg: .Some(pulse.art.hex(0x3C5C80u32, solid)), radius: l.p.radius }) }
+            layer(mut v, "shade", w, h, 0.0, ui.Style { bg: .Some(pulse.art.hex(0x0E1A2Cu32, 0.66 * solid + 0.03)), radius: l.p.radius })
+            layer(mut v, "sky", w, h, 0.0, ui.Style { gradient: .Some(ui.Gradient { from: pulse.art.hex(0xE0F8FFu32, 0.17 * solid + 0.03), to: pulse.art.hex(0xBFD9FFu32, 0.02), vertical: true }), radius: l.p.radius })
+            layer(mut v, "rim", w, h, 1.7, ui.Style { border_w: 1.2, border: .Some(pulse.art.hex(0xCAF4FFu32, 0.13)), radius: std.num.max(l.p.radius - 1.7, 0.0) })
+            layer(mut v, "lens", w, h, 4.0, ui.Style { border_w: 1.0, border: .Some(pulse.art.hex(0x0B1834u32, 0.22)), radius: std.num.max(l.p.radius - 4.0, 0.0) })
+            v.col("glint", place(box(l.p.radius, 0.0, w - 2.0 * l.p.radius, 2.0))) { mut v =>
+                v.canvas("c", ui.Size { w: w - 2.0 * l.p.radius, h: 2.0 }) { mut c, _ => c.line(pulse.art.pt(0.0, 0.9), pulse.art.pt((w - 2.0 * l.p.radius) * 0.62, 0.9), ui.canvas.StrokeStyle { width: 1.5, ink: pulse.art.hex(0xFFFFFFu32, 0.75), tail_feather_px: 90.0 }) }
+            }
+        }
+        .Carbon => {
+            v.canvas("weave", ui.Size { w: w, h: h }) { mut c, _ =>
+                let i: f32 = 0.0
+                while i < (w + h) / 6.0 && c.len() < 240u64 {
+                    let x = i * 6.0
+                    c.line(pulse.art.pt(std.num.max(x - h, 0.0), std.num.min(x, h)), pulse.art.pt(std.num.min(x, w), std.num.max(x - w, 0.0)), pulse.art.pen(pulse.art.hex(0x22272Au32, 0.62), 2.6, false))
+                    i += 1.0
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The pointer is on this card and nothing is being moved.
+fn touched(s: pulse.State, slot: pulse.board.Slot) -> bool { s.hot == .Some(slot.card) && !s.contrast && s.drag is .None }
+
+/// Meters at 75% or 90% get a colored outline when the owner wants it.
+fn outline(s: pulse.State, slot: pulse.board.Slot, l: Look) -> ui.Color {
+    if s.carry is .Some(c) && c == slot.card { return l.accent(0u64) }
+    if touched(s, slot) && l.theme is .Onyx | .Carbon | .Minimal | .Afterglow | .Blood {
+        return pulse.art.hex(match l.theme { .Carbon => 0x92704Du32, .Blood => 0x7A3A42u32, _ => 0x536B90u32 }, 1.0)
+    }
+    if s.cfg.heat && slot.card.is_meter() && !(slot.face is .Focus) {
+        let x = s.meter(slot.card).value
+        if x >= 90.0 { return l.p.red }
+        if x >= 75.0 { return l.p.amber }
+    }
+    l.p.border
+}
+
+pub fn board(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let slots = s.places()
+    let whole = v.style(ui.Style { opacity: if s.dimmed { 0.42 } else { 1.0 }, group_opacity: s.dimmed })
+    // One pixel to the side every other minute keeps an OLED screen from wearing in one place.
+    let shift: f32 = if s.cfg.oled && s.now.minute % 2u64 == 1u64 { 1.0 } else { 0.0 }
+    v.stack("board", ui.Box { style: whole, w: .Fixed { pt: s.board_w }, h: .Fixed { pt: s.board_h } }) { mut v =>
+        for slot in slots {
+            let l = Look { k: slot.k, ..Look.for_card(s, slot.card) }
+            let own = s.cfg.look(slot.card)
+            let warm = touched(s, slot)
+            // The first three themes let a little more of the desktop through under the pointer.
+            if warm && l.theme is .Frost | .Pure | .Ambient { l.p.card = l.theme.palette(s.cfg.opacity.to_f32() / 100.0 * 0.9).card }
+            let base = if l.theme is .Frost | .Glass { pulse.art.hex(0x000000u32, 0.0) } else { l.p.card }
+            let edge = outline(s, slot, l)
+            let clear = l.theme is .Ambient && edge == l.p.border
+            let card = v.style(ui.Style {
+                bg: .Some(base), border: .Some(edge), border_w: if clear { 0.0 } else { 1.0 }, radius: l.p.radius, clip_children: true
+                scale: slot.k, anchor_x: 0.0, anchor_y: 0.0, opacity: own.opacity.to_f32() / 100.0, group_opacity: own.opacity < 100u64
+            })
+            v.col("${slot.card.label()}${if slot.face is .History { "-h" } else { "" }}", place(box(slot.x, slot.y, slot.w, slot.h))) { mut v =>
+                v.stack("card", ui.Box { style: card, w: .Fixed { pt: slot.w }, h: .Fixed { pt: slot.h } }) { mut v =>
+                    surface(mut v, s, slot, l)
+                    // Light on the glass edge follows the pointer. The canvas is always there, so nothing changes under it.
+                    if l.theme is .Glass { v.canvas("shine", ui.Size { w: slot.w, h: slot.h }) { mut c, _ => if warm && s.animated && !s.cfg.saver { pulse.art.shine(mut c, slot.w, slot.h, l.p.radius, s.hot_x, s.hot_y) } } }
+                    v.stack("in", ui.Box { w: .Fixed { pt: slot.w }, h: .Fixed { pt: slot.h }, pad: ui.Insets { left: if l.theme.oled() { shift } else { 0.0 } } }) { mut v => body(mut v, s, slot, l) }
+                }
+            }
+        }
+        // Always present, so showing it never changes what lies under the pointer.
+        let mark = box(0.0, 0.0, 1.0, 1.0)
+        let tone = pulse.art.hex(0xC44B54u32, 0.0)
+        if s.target is .Some(t) {
+            for slot in slots { if slot.card == t { mark = box(slot.x, std.num.max(slot.y - 6.0, 0.0), slot.w * slot.k, 3.0); tone = pulse.art.hex(0xC44B54u32, 1.0) } }
+        }
+        fill(mut v, "drop", mark, tone, 2.0)
+        let dragging = s.drag is .Some(_)
+        let watch = s.cfg.dim && (s.dimmed || s.hovered + 5u64 < s.now.unix)
+        // Moves inside the card that is already lit change nothing, except on glass, where the light follows.
+        let lit = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let follow = false
+        if s.hot is .Some(c) { for slot in slots { if slot.card == c {
+            lit = ui.Rect.new(slot.x, slot.y, slot.w * slot.k, slot.h * slot.k)
+            follow = s.animated && !s.cfg.saver && !s.contrast && s.cfg.theme_for(c) is .Glass
+        } } }
+        // `on_input` belongs to the element drawn just before it, so the mouse gets a layer of its own over the whole board.
+        // After a card it would end at that card's far corner, and after the drop line the drag would be lost.
+        v.col("touch", ui.Box { w: .Fixed { pt: s.board_w }, h: .Fixed { pt: s.board_h } }) { mut v => }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { button: .Left, .. } => .Send(pulse.Msg.Press { x: ev.x, y: ev.y })
+                .Down { button: .Right, .. } => .Send(pulse.Msg.Menu { x: ev.x, y: ev.y })
+                .Move => if dragging { .Send(pulse.Msg.Drag) } else if watch || follow || ev.x < lit.x || ev.y < lit.y || ev.x >= lit.x + lit.w || ev.y >= lit.y + lit.h { .Send(pulse.Msg.Hover { x: ev.x, y: ev.y }) } else { .Pass }
+                .Leave => .Send(pulse.Msg.Leave)
+                .Up { button: .Left } => .Send(pulse.Msg.Release)
+                .Cancel => .Send(pulse.Msg.Release)
+                .Wheel { dy, .. } => .Send(pulse.Msg.Wheel { larger: dy < 0.0, x: ev.x, y: ev.y })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+test "clock text in both formats" {
+    assert time_text(Now { hour: 0u64, minute: 5u64 }, true) == "12:05"
+    assert time_text(Now { hour: 15u64, minute: 30u64 }, true) == "3:30"
+    assert time_text(Now { hour: 5u64, minute: 9u64 }, false) == "05:09"
+}
+
+test "the time of a reading is told in local time" {
+    let n = Now { hour: 0u64, minute: 10u64, unix: 100000u64 }
+    assert clock_at(n, 100000u64, true) == "12:10 AM" && clock_at(n, 100000u64 - 1200u64, true) == "11:50 PM" && clock_at(n, 100000u64 - 600u64, false) == "00:00"
+}

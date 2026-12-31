@@ -1,0 +1,498 @@
+/// Turns the replies of other programs and services into readings. Nothing here does any input or output.
+namespace pulse.parse
+
+pub fn lower(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        let v: u32 = c
+        std.text.push_scalar(mut out, if v >= 65u32 && v <= 90u32 { v + 32u32 } else if v == 0x2019u32 { 39u32 } else { v })
+    }
+    out
+}
+
+/// Digits only, up to 15 of them.
+pub fn number(s: str) -> Option<u64> {
+    if s.len() == 0u64 || s.len() > 15u64 { return .None }
+    for i in 0u64..s.len() { let b = std.text.byte(s, i); if b < 48u8 || b > 57u8 { return .None } }
+    .Some(std.text.parse_u64(s) ?? 0u64)
+}
+
+/// "17%" as 17. A sign or anything else around the number is refused.
+pub fn percent(s: str) -> Option<f64> {
+    let digits = s.strip_suffix("%") ?? ""
+    for i in 0u64..digits.len() {
+        let b = std.text.byte(digits, i)
+        if b != 46u8 && (b < 48u8 || b > 57u8) { return .None }
+    }
+    let n = std.num.parse_f64(digits) ?? -1.0
+    if n < 0.0 || n > 100.0 { .None } else { .Some(n) }
+}
+
+const MONTHS: str = "jan feb mar apr may jun jul aug sep oct nov dec"
+
+fn month_of(s: str) -> u64 {
+    let at: u64 = 1u64
+    for m in MONTHS.split(" ") {
+        if s.starts_with(m) && s.len() >= 3u64 { return at }
+        at += 1u64
+    }
+    0u64
+}
+
+/// Minutes after midnight for "3:50am", "3am" or "15:50".
+pub fn clock_minutes(s: str) -> Option<u64> {
+    let half = if s.ends_with("am") { 1u64 } else if s.ends_with("pm") { 2u64 } else { 0u64 }
+    let body = if half == 1u64 { s.strip_suffix("am") ?? "" } else if half == 2u64 { s.strip_suffix("pm") ?? "" } else { s.clone() }
+    let parts = body.split(":")
+    if parts.len() > 2u64 || (half == 0u64 && parts.len() != 2u64) { return .None }
+    let .Some(h) = number(parts[0u64]) else { return .None }
+    let m: u64 = 0u64
+    if parts.len() == 2u64 {
+        let .Some(n) = number(parts[1u64]) else { return .None }
+        if parts[1u64].len() != 2u64 { return .None }
+        m = n
+    }
+    if m > 59u64 { return .None }
+    if half == 0u64 { return if h < 24u64 { .Some(h * 60u64 + m) } else { .None } }
+    if h == 0u64 || h > 12u64 { return .None }
+    .Some((h % 12u64 + if half == 2u64 { 12u64 } else { 0u64 }) * 60u64 + m)
+}
+
+/// Days since 1970 in the ordinary calendar.
+pub fn days(year: u64, month: u64, day: u64) -> i64 {
+    let y = year.to_i64() - if month <= 2u64 { 1i64 } else { 0i64 }
+    let era = y / 400i64
+    let yoe = y - era * 400i64
+    let mp = (month.to_i64() + 9i64) % 12i64
+    let doy = (153i64 * mp + 2i64) / 5i64 + day.to_i64() - 1i64
+    era * 146097i64 + yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy - 719468i64
+}
+
+/// The Unix time of a reset such as "dec 29, 3:50am (Europe/Lisbon)", or 0 when it is unclear or outside its window.
+pub fn reset_at(label: str, minutes: u64, now: pulse.cards.Now) -> u64 {
+    let words: Vec<str> = []
+    for w in label.replace(",", " ").split_whitespace() {
+        if w.starts_with("(") || w.starts_with("·") { break }
+        if w == "at" { continue }
+        if (w == "am" || w == "pm") && words.len() > 0u64 {
+            let last = words.len() - 1u64
+            words[last] = "${words[last]}$w"
+            continue
+        }
+        words.push(w.clone())
+    }
+    if words.len() == 0u64 || words.len() > 4u64 { return 0u64 }
+    let .Some(at) = clock_minutes(words[words.len() - 1u64]) else { return 0u64 }
+    let today = days(now.year, now.month, now.day)
+    let here = today * 86400i64 + (now.hour * 3600u64 + now.minute * 60u64 + now.second).to_i64()
+    let there = today * 86400i64 + (at * 60u64).to_i64()
+    if words.len() == 1u64 {
+        if there <= here { there += 86400i64 }
+    } else {
+        let month = month_of(words[0u64])
+        let day = if words.len() >= 3u64 { number(words[1u64]) ?? 0u64 } else { 0u64 }
+        if month == 0u64 || day == 0u64 || day > 31u64 { return 0u64 }
+        let year = if words.len() == 4u64 { number(words[2u64]) ?? 0u64 } else { now.year }
+        if year < 2000u64 || year > 2200u64 { return 0u64 }
+        there = days(year, month, day) * 86400i64 + (at * 60u64).to_i64()
+        if words.len() == 3u64 && there < here - 180i64 * 86400i64 { there = days(year + 1u64, month, day) * 86400i64 + (at * 60u64).to_i64() }
+    }
+    let ahead = there - here
+    if ahead <= 0i64 || ahead > ((minutes + 2u64) * 60u64).to_i64() { return 0u64 }
+    now.unix + ahead.to_u64()
+}
+
+/// The text of Claude's usage report. `None` when Claude says itself that the numbers are old or partial.
+pub fn claude_text(text: str, now: pulse.cards.Now) -> Option<Vec<pulse.slow.Quota>> {
+    let all = lower(text)
+    for old in ["couldn't refresh", "showing last-known usage", "partial usage data"] { if all.contains(old) { return .None } }
+    let out: Vec<pulse.slow.Quota> = []
+    for line in all.split("\n") {
+        let parts = line.split(":")
+        if parts.len() < 2u64 { continue }
+        let title = one_space(parts[0u64])
+        let minutes = if title == "current session" { 300u64 } else if title == "current week" || title == "current week (all models)" { 10080u64 } else { 0u64 }
+        if minutes == 0u64 { continue }
+        let known = false
+        for q in out { if q.minutes == minutes { known = true } }
+        if known { continue }
+        let words = line.replace("% used", "%  used").split_whitespace()
+        let used: f64 = -1.0
+        let reset = ""
+        let resetting = false
+        for i in 0u64..words.len() {
+            if resetting { reset = "$reset ${words[i]}" }
+            else if words[i] == "resets" { resetting = true }
+            else if used < 0.0 && i + 1u64 < words.len() && words[i + 1u64].starts_with("used") { used = percent(words[i]) ?? -1.0 }
+        }
+        if used < 0.0 { return .None }
+        out.push(pulse.slow.Quota { minutes: minutes, used: used, reset: reset_at(reset, minutes, now) })
+    }
+    .Some(out)
+}
+
+/// True when the client answered with a model turn, which costs the owner part of the plan.
+pub fn claude_spent(json: str) -> bool { match json_of(json.trim()) { .Some(v) => whole(v, "num_turns") != 0i64, .None => false } }
+
+/// The JSON envelope around Claude's report. A reply that used a model turn is refused.
+pub fn claude(json: str, now: pulse.cards.Now) -> Option<Vec<pulse.slow.Quota>> {
+    let .Some(v) = json_of(json.trim()) else { return .None }
+    if flag(v, "is_error") || whole(v, "num_turns") != 0i64 { return .None }
+    let text = words_of(v, "result")
+    if text.is_empty() { return .None }
+    claude_text(text, now)
+}
+
+fn json_of(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+fn one_space(s: str) -> str {
+    let out = ""
+    for w in s.split_whitespace() { out = if out.is_empty() { w.clone() } else { "$out $w" } }
+    out
+}
+
+fn flag(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) { .Some(x) => x.as_bool() ?? false, .None => false }
+}
+
+fn whole(v: std.json.Value, key: str) -> i64 {
+    match v.get_view(key) { .Some(x) => x.as_i64() ?? 0i64, .None => 0i64 }
+}
+
+fn real(v: std.json.Value, key: str) -> f64 {
+    match v.get_view(key) { .Some(x) => x.as_f64() ?? -1000.0, .None => -1000.0 }
+}
+
+fn words_of(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+/// One line of the Codex conversation: `None` when it is not the reply to `id`.
+pub fn codex_reply(line: str, id: i64) -> Option<bool> {
+    let .Some(v) = json_of(line) else { return .None }
+    if v.get_view("id") is .None || whole(v, "id") != id { return .None }
+    .Some(v.get_view("error") is .None && v.get_view("result") is .Some(_))
+}
+
+pub fn codex(line: str) -> Vec<pulse.slow.Quota> {
+    let out: Vec<pulse.slow.Quota> = []
+    let .Some(v) = json_of(line) else { return out }
+    let .Some(result) = v.get_view("result") else { return out }
+    if result.get_view("rateLimitsByLimitId") is .Some(by) {
+        if by.get_view("codex") is .Some(limits) && !limits.is_null() { return windows(limits) }
+    }
+    if result.get_view("rateLimits") is .Some(limits) { return windows(limits) }
+    out
+}
+
+fn windows(limits: std.json.Value) -> Vec<pulse.slow.Quota> {
+    let out: Vec<pulse.slow.Quota> = []
+    for key in ["primary", "secondary"] {
+        if limits.get_view(key) is .Some(w) {
+            let minutes = whole(w, "windowDurationMins")
+            let used = real(w, "usedPercent")
+            let reset = whole(w, "resetsAt")
+            if minutes > 0i64 && minutes < 1000000i64 && used >= 0.0 && used <= 100.0 && reset >= 0i64 && reset < 253402300799i64 {
+                out.push(pulse.slow.Quota { minutes: minutes.to_u64(), used: used, reset: reset.to_u64() })
+            }
+        }
+    }
+    out
+}
+
+/// Decimal units, as the device cards use.
+pub fn rate(b: f64) -> str {
+    if b >= 1000000000.0 { "${pulse.readings.fixed1(b / 1000000000.0)} GB/s" }
+    else if b >= 1000000.0 { "${pulse.readings.fixed1(b / 1000000.0)} MB/s" }
+    else if b >= 1000.0 { "${pulse.readings.fixed1(b / 1000.0)} KB/s" }
+    else { "${pulse.readings.whole(b)} B/s" }
+}
+
+/// Ollama's list of loaded models.
+pub fn models(json: str) -> Option<pulse.slow.Triple> {
+    let .Some(v) = json_of(json) else { return .None }
+    let .Some(list) = v.get_view("models") else { return .None }
+    let first = ""
+    let detail = "Ollama   ·   ${list.len()} loaded"
+    for i in 0u64..list.len() {
+        if list.at_view(i) is .Some(m) {
+            let vram = std.num.max(real(m, "size_vram"), 0.0)
+            let name = words_of(m, "name")
+            if name.is_empty() { name = words_of(m, "model") }
+            if i == 0u64 { first = name.clone() }
+            detail = "$detail\n$name   ·   ${pulse.readings.fixed1(vram / 1073741824.0)} GiB VRAM"
+        }
+    }
+    .Some(pulse.slow.Triple {
+        status: if list.len() == 0u64 { "No models loaded" } else { "Models loaded" }
+        a: "${list.len()}"
+        foot: if list.len() == 0u64 { "Ollama is running with no model loaded" } else if list.len() == 1u64 { first } else { "$first   +${list.len() - 1u64}" }
+        detail: "$detail\nLoaded models can be idle. A model's memory and the total GPU memory are separate readings."
+    })
+}
+
+/// An address made only of hexadecimal digits, dots and colons.
+pub fn address(reply: str) -> str {
+    let s = reply.trim()
+    if s.len() < 3u64 || s.len() > 45u64 || !(s.contains(".") || s.contains(":")) { return "" }
+    for i in 0u64..s.len() {
+        let b = std.text.byte(s, i)
+        let ok = (b >= 48u8 && b <= 58u8) || b == 46u8 || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+        if !ok { return "" }
+    }
+    s
+}
+
+pub struct Place { name: str = "", lat: f64 = 0.0, lon: f64 = 0.0 }
+
+pub fn place(json: str) -> Option<Place> {
+    let .Some(v) = json_of(json) else { return .None }
+    let lat = real(v, "latitude")
+    let lon = real(v, "longitude")
+    if !flag(v, "success") || lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 { return .None }
+    .Some(Place { name: words_of(v, "city"), lat: lat, lon: lon })
+}
+
+fn two(n: u64) -> str { if n < 10u64 { "0$n" } else { "$n" } }
+
+/// "2026-12-29 21:05:11" in UTC.
+pub fn stamp(unix: u64) -> str {
+    let left = unix / 86400u64
+    let year: u64 = 1970u64
+    while true {
+        let long: u64 = if (year % 4u64 == 0u64 && year % 100u64 != 0u64) || year % 400u64 == 0u64 { 366u64 } else { 365u64 }
+        if left < long { break }
+        left -= long
+        year += 1u64
+    }
+    let month: u64 = 12u64
+    while month > 1u64 && days(year, month, 1u64) - days(year, 1u64, 1u64) > left.to_i64() { month -= 1u64 }
+    let day = left - (days(year, month, 1u64) - days(year, 1u64, 1u64)).to_u64() + 1u64
+    "$year-${two(month)}-${two(day)} ${two(unix / 3600u64 % 24u64)}:${two(unix / 60u64 % 60u64)}:${two(unix % 60u64)}"
+}
+
+/// Up to five places for a searched name, each with its region and country.
+pub fn places(json: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let .Some(v) = json_of(json) else { return out }
+    let .Some(list) = v.get_view("results") else { return out }
+    for i in 0u64..5u64 {
+        let .Some(p) = list.at_view(i) else { break }
+        let lat = real(p, "latitude")
+        let lon = real(p, "longitude")
+        if lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 { continue }
+        let name = words_of(p, "name")
+        for key in ["admin1", "country"] { let more = words_of(p, key); if !more.is_empty() && more != words_of(p, "name") { name = "$name, $more" } }
+        if !name.is_empty() { out.push(Place { name: name, lat: lat, lon: lon }) }
+    }
+    out
+}
+
+/// Text for the end of a web address.
+pub fn escaped(text: str) -> str {
+    let out = ""
+    let digits: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    for i in 0u64..text.len() {
+        let b = std.text.byte(text, i)
+        if (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) { std.text.push_scalar(mut out, b.to_u32()) }
+        else { out = "$out%${digits[(b >> 4u8).to_u64()]}${digits[(b & 15u8).to_u64()]}" }
+    }
+    out
+}
+
+/// What a sensor program such as LibreHardwareMonitor reports, ready to show.
+pub struct Sensors { found: bool = false, source: str = "", temp: str = "—", power: str = "—", fan: str = "—" }
+
+/// "Temperature|CPU Package|/intelcpu/0/temperature/8|51.0" lines, after one "SRC|name" line.
+pub fn sensors(text: str) -> Sensors {
+    let s = Sensors {}
+    let best: f64 = 0.0
+    let any: f64 = -1.0
+    let fan: f64 = -1.0
+    for line in text.split("\n") {
+        let a = line.trim().split("|")
+        if a.len() == 2u64 && a[0u64] == "SRC" { s.found = true; s.source = a[1u64].clone() }
+        if a.len() != 4u64 { continue }
+        let x = try { std.num.parse_f64(a[3u64])? } catch { std.Malformed { .. } => continue }
+        let name = lower(a[1u64])
+        let cpu = a[2u64].contains("cpu")
+        if a[0u64] == "Temperature" && cpu && x > 0.0 && x < 130.0 {
+            if name.contains("package") || name.contains("tctl") { best = x }
+            any = std.num.max(any, x)
+        }
+        if a[0u64] == "Power" && cpu && name.contains("package") && x > 0.0 { s.power = "${pulse.readings.whole(x)} W" }
+        if a[0u64] == "Fan" { fan = std.num.max(fan, x) }
+    }
+    if best > 0.0 { any = best }
+    if any > 0.0 { s.temp = "${pulse.readings.whole(any)} °C" }
+    if fan >= 0.0 { s.fan = "${pulse.readings.whole(fan)} rpm" }
+    s
+}
+
+@derive(Copy) pub struct Day { at: i64 = 0i64, low: f64 = 0.0, high: f64 = 0.0, code: i64 = 0i64, rain: f64 = 0.0, night: bool = false }
+
+pub struct Weather { place: str = "", temp: f64 = -1000.0, feels: f64 = 0.0, humidity: f64 = 0.0, wind: f64 = 0.0, code: i64 = 0i64, night: bool = false, at: u64 = 0u64, days: Vec<Day> = [], hours: Vec<Day> = [] }
+
+pub fn weather(json: str, place: str, now: u64) -> Option<Weather> {
+    let .Some(v) = json_of(json) else { return .None }
+    let .Some(c) = v.get_view("current") else { return .None }
+    let temp = real(c, "temperature_2m")
+    if temp < -100.0 || temp > 70.0 { return .None }
+    let out = Weather { place: place.clone(), temp: temp, feels: real(c, "apparent_temperature"), humidity: real(c, "relative_humidity_2m"), wind: real(c, "wind_speed_10m"), code: whole(c, "weather_code"), night: c.get_view("is_day") is .Some(_) && whole(c, "is_day") == 0i64, at: now }
+    let offset = whole(v, "utc_offset_seconds")
+    if v.get_view("daily") is .Some(d) {
+        for i in 0u64..5u64 {
+            let at = item(d, "time", i)
+            if at < 0.0 { break }
+            out.days.push(Day { at: at.to_i64() + offset, low: item(d, "temperature_2m_min", i), high: item(d, "temperature_2m_max", i), code: item(d, "weather_code", i).to_i64(), rain: item(d, "precipitation_probability_max", i) })
+        }
+    }
+    if v.get_view("hourly") is .Some(h) {
+        for i in 0u64..48u64 {
+            let at = item(h, "time", i)
+            if at < 0.0 || out.hours.len() >= 6u64 { break }
+            if at.to_i64() <= now.to_i64() { continue }
+            out.hours.push(Day { at: at.to_i64() + offset, high: item(h, "temperature_2m", i), code: item(h, "weather_code", i).to_i64(), rain: item(h, "precipitation_probability", i), night: item(h, "is_day", i) == 0.0 })
+        }
+    }
+    .Some(out)
+}
+
+fn item(v: std.json.Value, key: str, i: u64) -> f64 {
+    let .Some(list) = v.get_view(key) else { return -1000.0 }
+    match list.at_view(i) { .Some(x) => x.as_f64() ?? -1000.0, .None => -1000.0 }
+}
+
+/// The same words as Nyx Pulse, for Open-Meteo's weather codes.
+pub fn condition(code: i64, night: bool) -> str {
+    match code {
+        0i64 => if night { "Clear" } else { "Sunny" }
+        1i64 => if night { "Mostly clear" } else { "Mostly sunny" }
+        2i64 => "Partly cloudy"
+        3i64 => "Overcast"
+        45i64 | 48i64 => "Fog"
+        51i64 | 53i64 | 55i64 => "Drizzle"
+        56i64 | 57i64 => "Freezing drizzle"
+        61i64 => "Light rain"
+        63i64 => "Rain"
+        65i64 => "Heavy rain"
+        66i64 | 67i64 => "Freezing rain"
+        71i64 | 73i64 | 75i64 | 77i64 => "Snow"
+        80i64 | 81i64 | 82i64 => "Showers"
+        85i64 | 86i64 => "Snow showers"
+        95i64 | 97i64 => "Thunderstorms"
+        96i64 | 99i64 => "Storms with hail"
+        _ => "Conditions unknown"
+    }
+}
+
+fn t_now() -> pulse.cards.Now { pulse.cards.Now { year: 2026u64, month: 12u64, day: 29u64, hour: 1u64, minute: 0u64, unix: 1000000u64 } }
+
+test "clock times in every format Claude has used" {
+    assert clock_minutes("3:50am") == .Some(230u64)
+    assert clock_minutes("12am") == .Some(0u64)
+    assert clock_minutes("12:30pm") == .Some(750u64)
+    assert clock_minutes("15:50") == .Some(950u64)
+    assert clock_minutes("15") is .None
+    assert clock_minutes("13pm") is .None
+    assert clock_minutes("3:5am") is .None
+}
+
+test "calendar days" {
+    assert days(1970u64, 1u64, 1u64) == 0i64
+    assert days(2000u64, 3u64, 1u64) == 11017i64
+    assert days(2027u64, 1u64, 1u64) - days(2026u64, 12u64, 31u64) == 1i64
+}
+
+test "reset labels" {
+    let n = t_now()
+    assert reset_at("dec 29, 3:50am (europe/lisbon)", 300u64, n) == 1010200u64
+    assert reset_at("dec 29 at 3:50am (europe/lisbon)", 300u64, n) == 1010200u64
+    assert reset_at("3:50 am (europe/lisbon)", 300u64, n) == 1010200u64
+    assert reset_at("12:30am", 300u64, n) == 0u64
+    assert reset_at("jan 2, 12pm (europe/lisbon)", 10080u64, n) == 1000000u64 + 4u64 * 86400u64 + 39600u64
+    assert reset_at("jan 2 2027, 12pm", 10080u64, n) == 1000000u64 + 4u64 * 86400u64 + 39600u64
+    assert reset_at("someday", 300u64, n) == 0u64
+}
+
+test "Claude's report" {
+    let n = t_now()
+    let text = "You are using your subscription\n\nCurrent session: 17% used · resets Dec 29, 3:50am (Europe/Lisbon)\nCurrent week (all models): 60.5% used · resets Dec 30, 12pm (Europe/Lisbon)\nCurrent week (Opus): 3% used\n"
+    let .Some(q) = claude_text(text, n) else { assert false; return }
+    assert q.len() == 2u64
+    assert q[0u64].minutes == 300u64 && q[0u64].used == 17.0 && q[0u64].reset == 1010200u64
+    assert q[1u64].minutes == 10080u64 && q[1u64].used == 60.5 && q[1u64].reset > 0u64
+    let .Some(only) = claude_text("Current week: 5% used", n) else { assert false; return }
+    assert only.len() == 1u64 && only[0u64].reset == 0u64
+    assert claude_text("Couldn’t refresh\nCurrent session: 17% used", n) is .None
+    assert claude_text("Current session: 170% used", n) is .None
+    assert claude_text("Current session: -17% used", n) is .None
+}
+
+test "Claude's envelope" {
+    let n = t_now()
+    assert claude("{\"is_error\":false,\"num_turns\":0,\"result\":\"Current session: 4% used\"}", n) is .Some(_)
+    assert claude("{\"is_error\":false,\"num_turns\":1,\"result\":\"Current session: 4% used\"}", n) is .None
+    assert claude("{\"is_error\":true,\"num_turns\":0,\"result\":\"Current session: 4% used\"}", n) is .None
+    assert claude("not json", n) is .None
+}
+
+test "Codex limits" {
+    let line = "{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":1,\"windowDurationMins\":300,\"resetsAt\":5}},\"rateLimitsByLimitId\":{\"codex\":{\"primary\":{\"usedPercent\":42,\"windowDurationMins\":10080,\"resetsAt\":1900000000},\"secondary\":null}}}}"
+    assert codex_reply(line, 2i64) == .Some(true)
+    assert codex_reply(line, 1i64) is .None
+    assert codex_reply("{\"id\":2,\"error\":{}}", 2i64) == .Some(false)
+    let q = codex(line)
+    assert q.len() == 1u64
+    assert q[0u64].minutes == 10080u64 && q[0u64].used == 42.0 && q[0u64].reset == 1900000000u64
+}
+
+test "addresses, places and models" {
+    assert address(" 203.0.113.7\n") == "203.0.113.7"
+    assert address("<html>") == ""
+    assert place("{\"success\":true,\"city\":\"X\",\"latitude\":10.5,\"longitude\":20}") is .Some(_)
+    assert place("{\"success\":true,\"city\":\"X\"}") is .None
+    let .Some(t) = models("{\"models\":[{\"name\":\"a:7b\",\"size_vram\":1073741824}]}") else { assert false; return }
+    assert t.a == "1" && t.foot == "a:7b" && t.detail.contains("a:7b   ·   1.0 GiB VRAM")
+    let .Some(two) = models("{\"models\":[{\"name\":\"a\"},{\"model\":\"b\"}]}") else { assert false; return }
+    assert two.foot == "a   +1" && two.status == "Models loaded"
+    assert claude_spent("{\"num_turns\":2}") && !claude_spent("{\"num_turns\":0}") && !claude_spent("oops")
+}
+
+test "weather reply" {
+    let json = "{\"utc_offset_seconds\":10800,\"current\":{\"temperature_2m\":21.4,\"weather_code\":0},\"daily\":{\"time\":[100],\"temperature_2m_min\":[10],\"temperature_2m_max\":[22],\"weather_code\":[3],\"precipitation_probability_max\":[5]},\"hourly\":{\"time\":[10,5000],\"temperature_2m\":[1,2],\"weather_code\":[0,1],\"is_day\":[1,0],\"precipitation_probability\":[0,0]}}"
+    let .Some(w) = weather(json, "X", 1000u64) else { assert false; return }
+    assert w.temp == 21.4 && w.days.len() == 1u64 && w.hours.len() == 1u64
+    assert condition(w.hours[0u64].code, w.hours[0u64].night) == "Mostly clear"
+    assert condition(w.days[0u64].code, w.days[0u64].night) == "Overcast"
+    assert weather("{}", "X", 0u64) is .None
+}
+
+test "weather words follow the code and the time of day" {
+    assert condition(0i64, false) == "Sunny" && condition(0i64, true) == "Clear"
+    assert condition(1i64, false) == "Mostly sunny" && condition(1i64, true) == "Mostly clear"
+    assert condition(2i64, true) == "Partly cloudy" && condition(3i64, false) == "Overcast"
+    assert condition(65i64, false) == "Heavy rain" && condition(96i64, false) == "Storms with hail"
+    assert condition(-1000i64, false) == "Conditions unknown"
+}
+
+test "city search results and safe web text" {
+    let list = places("{\"results\":[{\"name\":\"Lisbon\",\"latitude\":38.72,\"longitude\":-9.14,\"admin1\":\"Lisbon District\",\"country\":\"Portugal\"},{\"name\":\"Bad\",\"latitude\":999,\"longitude\":1}]}")
+    assert list.len() == 1u64 && list[0u64].name == "Lisbon, Lisbon District, Portugal"
+    assert places("{}").is_empty()
+    assert escaped("New York&x=1") == "New%20York%26x%3D1"
+}
+
+test "sensor lines prefer the whole CPU package" {
+    let s = sensors("SRC|LibreHardwareMonitor\r\nTemperature|CPU Core #1|/intelcpu/0/temperature/0|71.5\nTemperature|CPU Package|/intelcpu/0/temperature/8|64.2\nTemperature|GPU Core|/gpu/0/t|40\nPower|CPU Package|/intelcpu/0/power/0|88.4\nFan|Fan #1|/lpc/fan/0|900\nFan|Fan #2|/lpc/fan/1|1250.4\n")
+    assert s.found && s.temp == "64 °C" && s.power == "88 W" && s.fan == "1250 rpm"
+    assert !sensors("").found && sensors("").temp == "—"
+}
+
+test "log times are plain UTC" {
+    assert stamp(0u64) == "1970-01-01 00:00:00"
+    assert stamp(1798578311u64) == "2026-12-29 21:05:11"
+    assert stamp(1709208000u64) == "2024-02-29 12:00:00"
+}

@@ -1,0 +1,1 @@
+Package { name: "cl", version: "0.1.0", entry: "cl.main", deps: [Dep { name: "verify", source: .Blood }] }

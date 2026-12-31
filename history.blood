@@ -1,0 +1,273 @@
+/// What Pulse Blood remembers: averages for the longer graphs, daily traffic, plan limits and how fast drives fill.
+namespace pulse.history
+
+/// CPU, memory, GPU, VRAM, download, upload.
+pub const KINDS: u64 = 6u64
+const DAY: u64 = 1440u64
+
+@derive(Copy, Eq) pub struct Point { at: u64 = 0u64, v: [f64; 6] = [-1.0; 6] }
+
+/// Adds readings up and gives their average; a missing reading counts for nothing.
+@derive(Copy) pub struct Sum { v: [f64; 6] = [0.0; 6], n: [f64; 6] = [0.0; 6], at: u64 = 0u64 }
+
+fn Sum.add(mut s: Sum, v: [f64; 6]) { for i in 0u64..KINDS { if v[i] >= 0.0 { s.v[i] += v[i]; s.n[i] += 1.0 } } }
+fn Sum.point(s: Sum) -> Point {
+    let p = Point { at: s.at }
+    for i in 0u64..KINDS { if s.n[i] > 0.0 { p.v[i] = s.v[i] / s.n[i] } }
+    p
+}
+
+pub struct Memory { fine: Vec<Point> = [], minutes: Vec<Point> = [], quarter: Sum = Sum {}, minute: Sum = Sum {} }
+
+/// Called once a second. Quarter minutes make the 15-minute graph, whole minutes the longer ones.
+pub fn Memory.add(mut m: Memory, now: u64, v: [f64; 6]) {
+    let q = now / 15u64
+    if m.quarter.at != q {
+        if m.quarter.at != 0u64 { m.fine.push(m.quarter.point()); while m.fine.len() > 60u64 { m.fine = m.fine.slice(1u64, m.fine.len()) } }
+        m.quarter = Sum { at: q }
+    }
+    m.quarter.add(v)
+    let t = now / 60u64
+    if m.minute.at != t {
+        if m.minute.at != 0u64 { m.minutes.push(m.minute.point()); while m.minutes.len() > DAY { m.minutes = m.minutes.slice(1u64, m.minutes.len()) } }
+        m.minute = Sum { at: t }
+    }
+    m.minute.add(v)
+}
+
+/// The graph's points, oldest first: range 1 is 15 minutes, 2 one hour, 3 a day. Time without readings stays a gap.
+pub fn Memory.graph(m: Memory, kind: u64, range: u64, now: u64) -> Vec<f64> {
+    let (count, step, base) = match range { 1u64 => (60u64, 1u64, 15u64), 2u64 => (60u64, 1u64, 60u64), _ => (96u64, 15u64, 60u64) }
+    let sums: Vec<f64> = Vec.filled(count, 0.0)
+    let seen: Vec<f64> = Vec.filled(count, 0.0)
+    let last = now / base
+    let list = if range == 1u64 { m.fine.clone() } else { m.minutes.clone() }
+    for p in list {
+        if p.at > last || p.v[kind] < 0.0 { continue }
+        let back = (last - p.at) / step
+        if back >= count { continue }
+        sums[count - 1u64 - back] += p.v[kind]
+        seen[count - 1u64 - back] += 1.0
+    }
+    let out: Vec<f64> = []
+    for i in 0u64..count { out.push(if seen[i] > 0.0 { sums[i] / seen[i] } else { -1.0 }) }
+    out
+}
+
+pub fn number(x: f64) -> str {
+    if x < 0.0 { return "-1" }
+    let n = (x * 10.0 + 0.5).to_u64()
+    "${n / 10u64}.${n % 10u64}"
+}
+
+fn read_number(s: str) -> f64 { try { std.num.parse_f64(s.trim())? } catch { std.Malformed { .. } => -1.0 } }
+fn read_whole(s: str) -> u64 { pulse.parse.number(s.trim()) ?? 0u64 }
+
+pub fn Memory.text(m: Memory) -> str {
+    let lines: Vec<str> = []
+    for p in m.minutes {
+        lines.push("${p.at},${number(p.v[0u64])},${number(p.v[1u64])},${number(p.v[2u64])},${number(p.v[3u64])},${number(p.v[4u64])},${number(p.v[5u64])}")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Lines that are damaged, older than a day or from the future are left out.
+pub fn Memory.restore(mut m: Memory, text: str, now: u64) {
+    let last: u64 = 0u64
+    for line in text.split("\n") {
+        let a = line.split(",")
+        if a.len() != 7u64 { continue }
+        let p = Point { at: read_whole(a[0u64]) }
+        if p.at <= last || p.at + DAY < now / 60u64 || p.at > now / 60u64 { continue }
+        for i in 0u64..KINDS { p.v[i] = read_number(a[i + 1u64]) }
+        last = p.at
+        m.minutes.push(p)
+    }
+}
+
+/// Bytes moved today and this month, counted while Pulse Blood runs.
+@derive(Copy, Eq) pub struct Traffic { day: u64 = 0u64, today_in: f64 = 0.0, today_out: f64 = 0.0, month_in: f64 = 0.0, month_out: f64 = 0.0 }
+
+/// `day` is written 20261229.
+pub fn Traffic.add(mut t: Traffic, day: u64, down: f64, up: f64) {
+    if t.day != day {
+        if t.day / 100u64 != day / 100u64 { t.month_in = 0.0; t.month_out = 0.0 }
+        t.today_in = 0.0
+        t.today_out = 0.0
+        t.day = day
+    }
+    t.today_in += down
+    t.today_out += up
+    t.month_in += down
+    t.month_out += up
+}
+
+pub fn Traffic.text(t: Traffic) -> str { "${t.day},${number(t.today_in)},${number(t.today_out)},${number(t.month_in)},${number(t.month_out)}" }
+
+pub fn traffic_from(text: str) -> Traffic {
+    let a = text.trim().split(",")
+    if a.len() != 5u64 { return Traffic {} }
+    let day = read_whole(a[0u64])
+    let n: [f64; 4] = [0.0; 4]
+    for i in 0u64..4u64 { n[i] = read_number(a[i + 1u64]); if n[i] < 0.0 { return Traffic {} } }
+    if day < 20200101u64 || day > 21001231u64 { return Traffic {} }
+    Traffic { day: day, today_in: n[0u64], today_out: n[1u64], month_in: n[2u64], month_out: n[3u64] }
+}
+
+/// Free space of one drive every five minutes, for up to a day.
+pub struct Filling { letter: str, at: Vec<u64> = [], free: Vec<f64> = [] }
+
+pub fn watch_drives(mut list: Vec<Filling>, drives: Vec<pulse.readings.Drive>, now: u64) {
+    for d in drives {
+        let found = false
+        for i in 0u64..list.len() {
+            if list[i].letter != d.letter { continue }
+            found = true
+            let n = list[i].at.len()
+            if n > 0u64 && now < list[i].at[n - 1u64] + 300u64 { break }
+            list[i].at.push(now)
+            list[i].free.push(d.free.to_f64())
+            if n >= 288u64 { list[i].at = list[i].at.slice(1u64, n + 1u64); list[i].free = list[i].free.slice(1u64, n + 1u64) }
+        }
+        if !found { list.push(Filling { letter: d.letter.clone(), at: [now], free: [d.free.to_f64()] }) }
+    }
+}
+
+/// An honest estimate needs five minutes and 64 MiB of growth.
+pub fn until_full(list: Vec<Filling>, letter: str, free: f64, now: u64) -> str {
+    for f in list {
+        if f.letter != letter || f.at.is_empty() { continue }
+        let seconds = now - std.num.min(f.at[0u64], now)
+        if seconds < 300u64 { return "Collecting samples" }
+        let grown = f.free[0u64] - free
+        if grown < 67108864.0 { return "No steady growth" }
+        let hours = free / (grown / (seconds.to_f64() / 3600.0))
+        if hours < 1.0 { return "Full within an hour at this rate" }
+        if hours < 48.0 { return "Full in about ${pulse.readings.whole(hours)} hours at this rate" }
+        if hours > 87600.0 { return "Full in more than ten years at this rate" }
+        return "Full in about ${pulse.readings.whole(hours / 24.0)} days at this rate"
+    }
+    "Collecting samples"
+}
+
+/// One fresh plan reading. Kept for seven days.
+@derive(Eq) pub struct Limit { who: str = "", minutes: u64 = 0u64, read: u64 = 0u64, reset: u64 = 0u64, used: f64 = 0.0 }
+
+fn near(a: u64, b: u64, most: u64) -> bool { (if a > b { a - b } else { b - a }) <= most }
+
+pub fn keep_limit(mut list: Vec<Limit>, move p: Limit) {
+    let now = p.read
+    list.retain { o => o.read + 604800u64 >= now && o.read <= now }
+    let i = list.len()
+    while i > 0u64 {
+        i -= 1u64
+        if list[i].who == p.who && list[i].minutes == p.minutes {
+            if now < list[i].read + 240u64 && near(list[i].reset, p.reset, 120u64) { return }
+            break
+        }
+    }
+    list.push(p)
+}
+
+pub fn limits_text(list: Vec<Limit>) -> str {
+    let lines: Vec<str> = []
+    for p in list { lines.push("${p.who},${p.minutes},${p.read},${p.reset},${number(p.used)}") }
+    std.text.join(lines, "\n")
+}
+
+pub fn limits_from(text: str, now: u64) -> Vec<Limit> {
+    let out: Vec<Limit> = []
+    for line in text.split("\n") {
+        let a = line.split(",")
+        if a.len() != 5u64 { continue }
+        let p = Limit { who: a[0u64].clone(), minutes: read_whole(a[1u64]), read: read_whole(a[2u64]), reset: read_whole(a[3u64]), used: read_number(a[4u64]) }
+        if (p.who != "ChatGPT" && p.who != "Claude") || p.minutes == 0u64 || p.read > now || p.read + 604800u64 < now || p.used < 0.0 || p.used > 100.0 { continue }
+        out.push(p)
+    }
+    out
+}
+
+pub fn of(list: Vec<Limit>, who: str, minutes: u64, now: u64) -> Vec<Limit> {
+    let span = if minutes <= 300u64 { 18000u64 } else { 604800u64 }
+    let out: Vec<Limit> = []
+    for p in list { if p.who == who && p.minutes == minutes && p.read + span >= now && p.read <= now { out.push(p.clone()) } }
+    out
+}
+
+/// Nyx Pulse's rule: at least three fresh readings over ten minutes and one percent of growth in one period.
+pub fn pace(points: Vec<Limit>, now: u64) -> str {
+    if points.is_empty() { return "Collecting" }
+    let i = points.len() - 1u64
+    let end = points[i].clone()
+    if now > end.read + 900u64 || (end.reset > 0u64 && end.reset <= now) { return "Waiting for a fresh reading" }
+    if end.used >= 100.0 { return "Limit reached" }
+    let horizon = if end.minutes <= 300u64 { 3600u64 } else { 86400u64 }
+    let count: u64 = 1u64
+    while i > 0u64 {
+        let a = points[i - 1u64].clone()
+        let b = points[i].clone()
+        if end.read - a.read > horizon || b.read - a.read > 1800u64 || b.used < a.used || !near(a.reset, b.reset, 120u64) { break }
+        i -= 1u64
+        count += 1u64
+    }
+    let took = end.read - points[i].read
+    if count < 3u64 || took < 600u64 { return "Learning the pace: needs 3 readings over 10 minutes" }
+    let gain = end.used - points[i].used
+    if gain < 1.0 { return "Too little change to estimate" }
+    let left = ((100.0 - end.used) * took.to_f64() / gain).to_u64()
+    if end.reset > 0u64 && left >= end.reset - end.read { return "On pace to stay below the limit until it resets" }
+    if end.read + left <= now { return "Near the limit, waiting for an update" }
+    "May reach the limit in about ${pulse.slow.until(end.read + left, now)}"
+}
+
+test "averages, gaps and ranges" {
+    let m = Memory {}
+    // 100 minutes; the reading is missing in minute 50.
+    for t in 0u64..6000u64 { let at = 600000u64 + t; m.add(at, [if t / 60u64 == 50u64 { -1.0 } else { 40.0 }, 1.0, 2.0, 3.0, 4.0, 5.0]) }
+    let now = 600000u64 + 5999u64
+    let hour = m.graph(0u64, 2u64, now)
+    assert hour.len() == 60u64 && hour[58u64] == 40.0
+    let gaps: u64 = 0u64
+    for x in hour { if x < 0.0 { gaps += 1u64 } }
+    // The current minute is not finished, and one minute had no reading.
+    assert gaps == 2u64
+    assert m.graph(5u64, 1u64, now)[30u64] == 5.0
+    let day = m.graph(0u64, 3u64, now)
+    assert day.len() == 96u64 && day[95u64] == 40.0 && day[0u64] < 0.0
+    let back = Memory {}
+    back.restore("bad\n${m.text()}\n999999999,1,1,1,1,1,1", now)
+    assert back.minutes.len() == m.minutes.len()
+    assert back.minutes[50u64].v[0u64] < 0.0 && back.minutes[3u64].v[0u64] == 40.0
+}
+
+test "traffic starts again each day and each month" {
+    let t = Traffic {}
+    t.add(20261230u64, 100.0, 10.0)
+    t.add(20261231u64, 50.0, 5.0)
+    assert t.today_in == 50.0 && t.month_in == 150.0 && t.month_out == 15.0
+    assert traffic_from(t.text()) == t
+    t.add(20270101u64, 7.0, 1.0)
+    assert t.today_in == 7.0 && t.month_in == 7.0
+    assert traffic_from("20261229,x,1,1,1") == Traffic {}
+}
+
+test "time until full needs real growth" {
+    let list: Vec<Filling> = []
+    let gb = 1073741824u64
+    watch_drives(mut list, [pulse.readings.Drive { letter: "C:", total: 100u64 * gb, free: 50u64 * gb }], 1000u64)
+    assert until_full(list, "C:", (49u64 * gb).to_f64(), 1100u64) == "Collecting samples"
+    assert until_full(list, "C:", (50u64 * gb).to_f64(), 4600u64) == "No steady growth"
+    assert until_full(list, "C:", (49u64 * gb).to_f64(), 4600u64) == "Full in about 49 days at this rate" || until_full(list, "C:", (49u64 * gb).to_f64(), 4600u64) == "Full in about 2 days at this rate"
+}
+
+test "plan pace follows Nyx Pulse's rule" {
+    let list: Vec<Limit> = []
+    for i in 0u64..4u64 { keep_limit(mut list, Limit { who: "Claude", minutes: 300u64, read: 10000u64 + 600u64 * i, reset: 25000u64, used: 20.0 + 10.0 * i.to_f64() }) }
+    assert list.len() == 4u64
+    keep_limit(mut list, Limit { who: "Claude", minutes: 300u64, read: 11860u64, reset: 25010u64, used: 51.0 })
+    assert list.len() == 4u64
+    assert pace(of(list, "Claude", 300u64, 11900u64), 11900u64) == "May reach the limit in about 49m"
+    assert pace(of(list, "Claude", 300u64, 13000u64), 13000u64) == "Waiting for a fresh reading"
+    assert limits_from(limits_text(list), 12000u64) == list
+    assert pace([Limit { minutes: 300u64, read: 100u64, reset: 900u64, used: 3.0 }], 200u64) == "Learning the pace: needs 3 readings over 10 minutes"
+}

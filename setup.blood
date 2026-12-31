@@ -1,0 +1,321 @@
+/// Setup. The program installs itself: when its file name ends in "-Setup.exe" it opens this window instead of the
+/// board. Everything stays inside the owner's own Windows account and nothing is downloaded.
+namespace pulse.setup
+
+pub const NAME: str = "Pulse Blood"
+const FILE: str = "PulseBlood.exe"
+const KEY: str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PulseBlood"
+
+/// Where things go. `me` is the running file.
+pub struct Plan { me: str, dir: str, exe: str, before: str, link: str, system: str }
+
+pub fn plan(me: str) -> Plan needs { std.sys.Env } {
+    let dir = "${std.sys.Env.var("LOCALAPPDATA") ?? ""}\\Programs\\$NAME"
+    Plan {
+        me: me.clone(), dir: dir.clone(), exe: "$dir\\$FILE", before: "$dir\\PulseBlood.previous.exe"
+        link: "${std.sys.Env.var("APPDATA") ?? ""}\\Microsoft\\Windows\\Start Menu\\Programs\\$NAME.lnk"
+        system: "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\System32"
+    }
+}
+
+/// What the program should do with this file name and these arguments.
+@derive(Copy, Eq, Show) pub enum Mode { Board, Window, Remove, Install, Uninstall }
+
+pub fn mode(me: str, args: [str]) -> Mode {
+    let first = if args.len() == 0u64 { "" } else { args[0u64] }
+    if first == "--remove" { return .Remove }
+    if first == "--uninstall" { return .Uninstall }
+    if !pulse.parse.lower(me).ends_with("-setup.exe") { return .Board }
+    if first == "--install" { .Install } else if first.is_empty() { .Window } else { .Board }
+}
+
+pub enum Msg { Go, Back, Remove, Open, Close, Dress }
+
+pub struct State {
+    plan: Plan
+    removing: bool = false
+    /// 0 nothing, 1 the same program, 2 another version.
+    found: u64 = 0u64
+    older: bool = false
+    done: bool = false
+    gone: bool = false
+    text: str = ""
+    dressed: bool = false
+}
+
+fn here(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    try { std.crypto.sha256(std.sys.Fs.read(a)?) == std.crypto.sha256(std.sys.Fs.read(b)?) } catch { std.sys.IoError { .. } => false }
+}
+
+pub fn look(mut s: State) needs { std.sys.Fs } {
+    s.found = if !here(s.plan.exe) { 0u64 } else if same_file(s.plan.me, s.plan.exe) { 1u64 } else { 2u64 }
+    s.older = here(s.plan.before)
+}
+
+fn reg(p: Plan, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("${p.system}\\reg.exe")
+    for a in args { std.sys.arg(mut cmd, a) }
+    cmd.cwd = p.system.clone()
+    std.sys.timeout(mut cmd, 8_000_000_000u64)
+    try { std.sys.Process.run_status(cmd)?.status is .Code { code: 0u8 } } catch { std.sys.IoError { .. } => false }
+}
+
+/// Asks a running copy to save and end, and waits for it. False when it is still there.
+fn close_running() -> bool needs { pulse.win.Win, pulse.tray.Shell } {
+    let ask = pulse.desktop.farewell()
+    let title = pulse.win.wide("Pulse Blood Tray")
+    let pause = pulse.win.Win.create_event(0u64, 0i32, 0i32, pulse.win.wide(""))
+    for i in 0u64..60u64 {
+        if pulse.tray.Shell.find(0u64, title) == 0u64 { let _ = pulse.win.Win.wait(pause, 1000u32); return true }
+        if i == 0u64 { let _ = pulse.win.Win.set_event(ask) }
+        // Copies from before this version do not know the signal, but they do know a closed board.
+        if i == 25u64 { let b = pulse.desktop.find(); if b != 0u64 { let _ = pulse.tray.Shell.post(b, 0x10u32, 0u64, 0i64) } }
+        let _ = pulse.win.Win.wait(pause, 100u32)
+    }
+    false
+}
+
+/// Puts the file in place. The program that was there stays beside it, so a bad update can be taken back.
+fn place(p: Plan) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(p.dir)?
+    let bytes = std.sys.Fs.read(p.me)?
+    let want = std.crypto.sha256(bytes)
+    let had = here(p.exe)
+    if had { if here(p.before) { std.sys.Fs.remove(p.before)? }; std.sys.Fs.rename(p.exe, p.before)? }
+    try { std.sys.Fs.write(p.exe, bytes)? } catch { std.sys.IoError { .. } => {} }
+    let right = try { std.crypto.sha256(std.sys.Fs.read(p.exe)?) == want } catch { std.sys.IoError { .. } => false }
+    if right { return }
+    if here(p.exe) { std.sys.Fs.remove(p.exe)? }
+    if had { std.sys.Fs.rename(p.before, p.exe)? }
+    fail std.sys.IoError { kind: .NotFound, path: p.exe.clone() }
+}
+
+fn register(p: Plan) -> bool needs { pulse.win.Work, std.sys.Fs, std.sys.Process } {
+    let size = try { std.sys.Fs.stat(p.exe)?.len / 1024u64 } catch { std.sys.IoError { .. } => 0u64 }
+    let linked = try { std.sys.Fs.write(p.link, link(p.exe, p.dir, item(p.exe)))?; true } catch { std.sys.IoError { .. } => false }
+    let ok = linked
+    let names = ["DisplayName", "DisplayVersion", "Publisher", "InstallLocation", "DisplayIcon", "UninstallString", "QuietUninstallString"]
+    let values: Vec<str> = [NAME, pulse.release.VERSION, "Pulse Blood contributors", p.dir.clone(), p.exe.clone(), "\"${p.exe}\" --remove", "\"${p.exe}\" --uninstall"]
+    for i in 0u64..names.len() { if !reg(p, ["add", KEY, "/v", names[i].clone(), "/t", "REG_SZ", "/d", values[i].clone(), "/f"]) { ok = false } }
+    if !reg(p, ["add", KEY, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]) { ok = false }
+    if !reg(p, ["add", KEY, "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]) { ok = false }
+    if !reg(p, ["add", KEY, "/v", "EstimatedSize", "/t", "REG_DWORD", "/d", "$size", "/f"]) { ok = false }
+    ok
+}
+
+/// 0 fine, 1 failed, 3 the running copy did not close, 4 started as administrator.
+pub fn put(p: Plan) -> u8 needs { pulse.win.Work, std.sys.Fs, std.sys.Process, pulse.win.Win, pulse.tray.Shell } {
+    if pulse.win.Win.is_admin() != 0i32 { return 4u8 }
+    if !close_running() { return 3u8 }
+    try { if !same_file(p.me, p.exe) { place(p)? } } catch { std.sys.IoError { .. } => return 1u8 }
+    if register(p) { 0u8 } else { 1u8 }
+}
+
+/// Swaps the installed program with the one before it.
+fn back(p: Plan) -> bool needs { std.sys.Fs, std.sys.Process, pulse.win.Win, pulse.tray.Shell } {
+    if !close_running() { return false }
+    let aside = "${p.dir}\\PulseBlood.aside.exe"
+    try {
+        if here(aside) { std.sys.Fs.remove(aside)? }
+        std.sys.Fs.rename(p.exe, aside)?
+        std.sys.Fs.rename(p.before, p.exe)?
+        std.sys.Fs.rename(aside, p.before)?
+        true
+    } catch { std.sys.IoError { .. } => { if !here(p.exe) && here(aside) { let _ = try { std.sys.Fs.rename(aside, p.exe)?; true } catch { std.sys.IoError { .. } => false } }; false } }
+}
+
+fn drop_file(path: str) -> bool needs { std.sys.Fs } {
+    if !here(path) { return true }
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// True when the program that runs is the installed one, which cannot delete itself while it is open.
+fn itself(p: Plan) -> bool { pulse.parse.lower(p.me) == pulse.parse.lower(p.exe) }
+
+/// Takes away only what Setup made. The settings stay. `open`: a window still shows, so its own file goes when it closes.
+pub fn uninstall(p: Plan, open: bool) -> u8 needs { std.sys.Fs, std.sys.Process, pulse.win.Win, pulse.tray.Shell } {
+    if !close_running() { return 3u8 }
+    let ok = drop_file(p.link) && drop_file(p.before)
+    let run = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+    // A portable copy may own the start entry; it is taken out only when it starts this installed file.
+    if starts_at_sign_in(p, run) && !reg(p, ["delete", run.clone(), "/v", "PulseBlood", "/f"]) { ok = false }
+    if reg(p, ["query", KEY]) && !reg(p, ["delete", KEY, "/f"]) { ok = false }
+    if !itself(p) { ok = drop_file(p.exe) && ok; let _ = try { std.sys.Fs.remove(p.dir)?; true } catch { std.sys.IoError { .. } => false } }
+    else if !open { ok = leave(p) && ok }
+    if ok { 0u8 } else { 1u8 }
+}
+
+fn starts_at_sign_in(p: Plan, run: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("${p.system}\\reg.exe")
+    for a in ["query", run.clone(), "/v", "PulseBlood"] { std.sys.arg(mut cmd, a) }
+    cmd.cwd = p.system.clone()
+    std.sys.timeout(mut cmd, 8_000_000_000u64)
+    try { pulse.parse.lower(std.sys.Process.run_status(cmd)?.stdout).contains(pulse.parse.lower(p.exe)) } catch { std.sys.IoError { .. } => false }
+}
+
+/// Windows keeps a running file locked, so a small command deletes it a moment after this program has ended.
+fn leave(p: Plan) -> bool needs { std.sys.Process } {
+    let line = "\"${p.system}\\ping.exe\" -n 4 127.0.0.1 >nul & del /f /q \"${p.exe}\" & rmdir \"${p.dir}\""
+    let cmd = std.sys.Command.win_shell("${p.system}\\cmd.exe", line)
+    cmd.cwd = p.system.clone()
+    start(cmd)
+}
+
+fn start(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => return false }
+    match move child.detach() {
+        .Ok(_) => true
+        .Err(e) => { let std.sys.IoDetachError { child: left, .. } = e; left.abort(); false }
+    }
+}
+
+fn u16le(mut out: Vec<u8>, n: u64) { out.push((n % 256u64).to_u8()); out.push((n / 256u64 % 256u64).to_u8()) }
+fn u32le(mut out: Vec<u8>, n: u64) { u16le(mut out, n % 65536u64); u16le(mut out, n / 65536u64) }
+
+/// How Explorer itself names a file. Empty when Windows does not say.
+fn item(path: str) -> Vec<u8> needs { pulse.win.Work } {
+    let at = pulse.win.Work.item(pulse.win.wide(path))
+    if at == 0u64 { return [] }
+    defer pulse.win.Work.free_item(at)
+    let n = pulse.win.Work.item_size(at).to_u64()
+    if n < 3u64 || n > 60000u64 { return [] }
+    let half = Vec.filled((n + 1u64) / 2u64, 0u16)
+    pulse.win.Work.get(mut half, at, n)
+    let out: Vec<u8> = []
+    for i in 0u64..n { let w = half[i / 2u64].to_u64(); out.push((if i % 2u64 == 0u64 { w % 256u64 } else { w / 256u64 }).to_u8()) }
+    out
+}
+
+/// A Windows shortcut, written byte by byte: the header, where the file is, and the folder it starts in.
+pub fn link(exe: str, dir: str, items: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    u32le(mut out, 0x4Cu64)
+    for b in [0x01u8, 0x14, 0x02, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46] { out.push(b) }
+    // A file place, a working folder, and text in UTF-16. Bit 1 stands for the item list.
+    u32le(mut out, if items.is_empty() { 0x92u64 } else { 0x93u64 })
+    u32le(mut out, 0x20u64)
+    for _ in 0u64..8u64 { u32le(mut out, 0u64) }
+    u32le(mut out, 1u64)
+    for _ in 0u64..3u64 { u32le(mut out, 0u64) }
+    if !items.is_empty() { u16le(mut out, items.len()); for b in items { out.push(b) } }
+    let plain: Vec<u8> = []
+    for c in exe.chars() { let v: u32 = c; plain.push(if v < 128u32 { v.to_u8() } else { 63u8 }) }
+    let text = pulse.win.wide(exe)
+    let base: u64 = 0x24u64 + 0x11u64
+    let after = base + plain.len() + 2u64
+    u32le(mut out, after + 2u64 * text.len() + 2u64)
+    u32le(mut out, 0x24u64)
+    u32le(mut out, 1u64)
+    u32le(mut out, 0x24u64)
+    u32le(mut out, base)
+    u32le(mut out, 0u64)
+    u32le(mut out, base + plain.len() + 1u64)
+    u32le(mut out, after)
+    u32le(mut out, after + 2u64 * text.len())
+    u32le(mut out, 0x11u64)
+    u32le(mut out, 3u64)
+    u32le(mut out, 0u64)
+    u32le(mut out, 0x10u64)
+    out.push(0u8)
+    for b in plain { out.push(b) }
+    out.push(0u8)
+    out.push(0u8)
+    for c in text { u16le(mut out, c.to_u64()) }
+    u16le(mut out, 0u64)
+    let folder = pulse.win.wide(dir)
+    u16le(mut out, folder.len() - 1u64)
+    for i in 0u64..folder.len() - 1u64 { u16le(mut out, folder[i].to_u64()) }
+    u32le(mut out, 0u64)
+    out
+}
+
+pub fn act(mut s: State, move msg: Msg) -> bool needs { pulse.win.Work, std.sys.Fs, std.sys.Process, pulse.win.Win, pulse.tray.Shell } {
+    match move msg {
+        .Go => match put(s.plan) {
+            0u8 => { s.done = true; s.text = "Pulse Blood is installed for your Windows account. You find it in the Start menu." }
+            3u8 => s.text = "Pulse Blood is still running. Close it from its icon beside the clock and try again."
+            4u8 => s.text = "Please start Setup without administrator rights, so it installs for the account you use."
+            _ => s.text = "Something could not be written. What was installed before is still in place. Try again."
+        }
+        .Back => { s.text = if back(s.plan) { "The version before this one is back." } else { "The earlier version could not be put back." }; look(mut s) }
+        .Remove => match uninstall(s.plan, true) {
+            0u8 => { s.gone = true; s.text = "Pulse Blood is removed. Your settings are still in %LOCALAPPDATA%\\PulseBlood. Delete that folder if you do not want them." }
+            3u8 => s.text = "Pulse Blood is still running. Close it from its icon beside the clock and try again."
+            _ => s.text = "Some parts could not be removed. Close Pulse Blood and try again."
+        }
+        .Open => { let cmd = std.sys.command(s.plan.exe); cmd.cwd = s.plan.dir.clone(); if start(cmd) { return true }; s.text = "It could not be started. Open it from the Start menu." }
+        .Dress => s.dressed = pulse.tray.wear_icon("Pulse Blood Setup")
+        .Close => { if s.gone && itself(s.plan) { let _ = leave(s.plan) }; return true }
+    }
+    false
+}
+
+pub const W: f32 = 540.0
+pub const H: f32 = 400.0
+
+fn ink(rgb: u32) -> ui.Color { pulse.art.hex(rgb, 1.0) }
+
+pub fn draw(mut v: ui.View<Msg>, s: State) {
+    let page = v.style(ui.Style { bg: .Some(ink(0x0B0708u32)) })
+    let small = v.style(ui.Style { color: .Some(ink(0xD17A7Eu32)), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
+    let big = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 27.0, face: ui.FACE_SEMIBOLD } })
+    let text = v.style(ui.Style { color: .Some(ink(0xDCC6C6u32)), font: ui.Font { size_pt: 14.0 } })
+    let soft = v.style(ui.Style { color: .Some(ink(0xB98E91u32)), font: ui.Font { size_pt: 12.0 } })
+    let news = v.style(ui.Style { color: .Some(ink(0xE6BDBDu32)), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
+    v.stack("page", ui.Box { style: page, w: .Fill, h: .Fill }) { mut v =>
+        v.col("in", ui.Box { gap: 12.0, pad: ui.Insets { left: 32.0, top: 34.0, right: 32.0, bottom: 24.0 }, w: .Fill, h: .Fill }) { mut v =>
+            v.text("ver", "${pulse.release.VERSION} · unsigned preview", small)
+            v.text("title", if s.gone { "Pulse Blood is gone" } else if s.done { "Ready" } else if s.removing { "Remove Pulse Blood" } else if s.found == 1u64 { "Repair Pulse Blood" } else if s.found == 2u64 { "Update Pulse Blood" } else { "Install Pulse Blood" }, big)
+            let about = if s.gone || s.done { s.text } else if s.removing { "This takes away the program, its Start menu entry and its entry in Installed apps. Your settings stay." } else if s.found == 1u64 { "This version is already installed. Repair writes the shortcut and the entry in Installed apps again." } else if s.found == 2u64 { "Another version is installed. It is kept beside the new one, so you can go back." } else { "A desktop monitor written in the Blood language. It is installed for your Windows account only, needs no administrator and connects to nothing until you say so." }
+            v.text_box("about", about, .Fixed { pt: W - 64.0 }, .Hug, text)
+            if !s.done && !s.gone { v.text_box("where", "Folder: ${s.plan.dir}", .Fixed { pt: W - 64.0 }, .Hug, soft) }
+            if !s.done && !s.gone && !s.text.is_empty() { v.text_box("news", s.text, .Fixed { pt: W - 64.0 }, .Hug, news) }
+            v.row("do", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                if s.done { button(mut v, "open", "Open Pulse Blood", true, Msg.Open) }
+                else if s.gone { }
+                else if s.removing { button(mut v, "remove", "Remove", true, Msg.Remove) }
+                else {
+                    button(mut v, "go", if s.found == 1u64 { "Repair" } else if s.found == 2u64 { "Update" } else { "Install" }, true, Msg.Go)
+                    if s.older && s.found != 0u64 { button(mut v, "back", "Put the earlier version back", false, Msg.Back) }
+                    if s.found != 0u64 { button(mut v, "remove", "Remove", false, Msg.Remove) }
+                }
+                button(mut v, "close", if s.done || s.gone { "Close" } else { "Cancel" }, false, Msg.Close)
+            }
+        }
+    }
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, main: bool, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(pulse.art.hex(if main { 0x7A1A25u32 } else { 0x271216u32 }, 1.0)), hover_bg: .Some(pulse.art.hex(if main { 0x952532u32 } else { 0x3B1A20u32 }, 1.0)), color: .Some(pulse.art.hex(0xFFFFFFu32, 1.0)), radius: 8.0, pad: ui.Insets.xy(16.0, 9.0), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD, align: .Center } })
+    v.button_box(key, label, .Hug, .Fixed { pt: 38.0 }, st, msg)
+}
+
+test "the file name decides what the program is" {
+    assert mode("C:\\x\\PulseBlood.exe", []) == Mode.Board && mode("C:\\x\\PulseBlood-0.9.0-rc.1-Setup.exe", []) == Mode.Window
+    assert mode("C:\\x\\PulseBlood.exe", ["--remove"]) == Mode.Remove && mode("C:\\x\\PulseBlood.exe", ["--demo"]) == Mode.Board
+    assert mode("C:\\x\\A-SETUP.EXE", ["--install"]) == Mode.Install && mode("C:\\x\\PulseBlood.exe", ["--install"]) == Mode.Board
+}
+
+test "a shortcut has the sizes Windows expects" {
+    let b = link("C:\\a\\b.exe", "C:\\a", [])
+    assert b[0u64] == 0x4Cu8 && b[20u64] == 0x92u8
+    // Header 76, place 36 + 17 + 12 + 24, folder 2 + 8, end 4.
+    assert link("C:\\a\\b.exe", "C:\\a", [1u8, 2, 3]).len() == b.len() + 5u64
+    assert b.len() == 76u64 + 89u64 + 2u64 + 8u64 + 4u64 && b[76u64] == 89u8
+}
+
+test "a failed copy leaves the old program in place" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:\\d")?
+        std.sys.Fs.write("C:\\d\\a.exe", [1u8, 2, 3])?
+        std.sys.Fs.write("C:\\d\\new.exe", [4u8, 5])?
+        let p = Plan { me: "C:\\d\\new.exe", dir: "C:\\d", exe: "C:\\d\\a.exe", before: "C:\\d\\b.exe", link: "", system: "" }
+        place(p)?
+        assert std.sys.Fs.read("C:\\d\\a.exe")? == [4u8, 5] && std.sys.Fs.read("C:\\d\\b.exe")? == [1u8, 2, 3]
+        p.me = "C:\\d\\missing.exe"
+        let failed = try { place(p)?; false } catch { std.sys.IoError { .. } => true }
+        assert failed && std.sys.Fs.read("C:\\d\\a.exe")? == [4u8, 5]
+    }
+}

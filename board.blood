@@ -1,0 +1,198 @@
+/// Where every card sits: Classic, Bento, Dock, Focus and free cards. The rules follow Nyx Pulse beta 18.
+namespace pulse.board
+
+@derive(Copy, Eq, Show) pub enum Face { Full, Compact, History, Focus }
+
+/// `k` enlarges a card's own drawing; `w` and `h` are its size before that.
+@derive(Copy, Eq, Show) pub struct Slot { card: pulse.config.Card, x: f32, y: f32, w: f32, h: f32, k: f32 = 1.0, face: Face = Face.Full }
+
+pub const WIDTH: f32 = 442.0
+pub const HISTORY: f32 = 218.0
+
+pub fn Slot.right(s: Slot) -> f32 { s.x + s.w * s.k }
+pub fn Slot.bottom(s: Slot) -> f32 { s.y + s.h * s.k }
+pub fn Slot.holds(s: Slot, x: f32, y: f32) -> bool { x >= s.x && x < s.right() && y >= s.y && y < s.bottom() }
+
+pub fn body_height(c: pulse.config.Config, card: pulse.config.Card) -> f32 {
+    match card {
+        .Clock => 78.0
+        .Quality => 156.0
+        .Health | .Nas | .Dev2 | .Dev3 | .Dev4 | .Ai | .Sensors => 164.0
+        .Plans => 286.0
+        .Cpu | .Memory | .Gpu | .Vram => match c.design_for(card) { .Strip => 76.0, .Rings => 164.0, _ => 186.0 }
+        _ => 186.0
+    }
+}
+
+pub fn dock_width(card: pulse.config.Card) -> f32 {
+    if card.is_meter() { 108.0 } else { match card { .Clock => 126.0, .Network => 178.0, .Nas | .Dev2 | .Dev3 | .Dev4 | .Ai | .Health | .Plans => 158.0, _ => 142.0 } }
+}
+
+/// The meter under the pointer on the Focus panel.
+pub fn focus_meter(x: f32) -> pulse.config.Card {
+    if x < 117.0 { .Cpu } else if x < 221.0 { .Memory } else if x < 325.0 { .Gpu } else { .Vram }
+}
+
+fn pairs(c: pulse.config.Config, a: pulse.config.Card, b: pulse.config.Card, bento: bool) -> bool {
+    let sa = if bento { c.look(a).size } else { 0u64 }
+    let sb = if bento { c.look(b).size } else { 0u64 }
+    if sa == 2u64 && sb == 2u64 { return true }
+    if sa != 0u64 || sb != 0u64 || !a.is_meter() || !b.is_meter() { return false }
+    let da = c.design_for(a)
+    let db = c.design_for(b)
+    !(da is .Rings) && !(db is .Rings) && (da is .Strip) == (db is .Strip)
+}
+
+/// `room` is the usable width in board points. `open` is the meter whose history is shown in place.
+pub fn slots(c: pulse.config.Config, room: f32, open: Option<pulse.config.Card>) -> Vec<Slot> {
+    let out: Vec<Slot> = []
+    let gap = c.gap.to_f32()
+    if c.free { return free_slots(c, c.scale.to_f32() / 100.0) }
+    if c.layout == 3u64 {
+        out.push(Slot { card: .Cpu, x: 0.0, y: 0.0, w: WIDTH, h: if open is .Some(_) { 226.0 } else { 88.0 }, face: .Focus })
+        return out
+    }
+    let shown: Vec<pulse.config.Card> = []
+    for card in c.cards() { if c.shows(card) { shown.push(card) } }
+    let detail: Option<pulse.config.Card> = .None
+    if open is .Some(o) && shown.contains(o) && o.is_meter() { detail = .Some(o) }
+    if c.layout == 2u64 {
+        let x: f32 = 0.0
+        let y: f32 = 0.0
+        let widest: f32 = 0.0
+        let left: f32 = 0.0
+        for card in shown {
+            let w = dock_width(card)
+            if x > 0.0 && x + w > room { y += 70.0 + gap; x = 0.0 }
+            if detail == .Some(card) { left = x }
+            out.push(Slot { card: card, x: x, y: y, w: w, h: 70.0, face: .Compact })
+            x += w + gap
+            widest = std.num.max(widest, x - gap)
+        }
+        if detail is .Some(o) {
+            out.push(Slot { card: o, x: std.num.max(0.0, std.num.min(left, widest - WIDTH)), y: y + 70.0 + gap, w: WIDTH, h: HISTORY, face: .History })
+        }
+        return out
+    }
+    let bento = c.layout == 1u64
+    let two = bento && room >= 884.0 + gap
+    let heights: [f32; 2] = [0.0, 0.0]
+    let i: u64 = 0u64
+    while i < shown.len() {
+        let a = shown[i]
+        let opened = detail == .Some(a)
+        let size = if bento && !opened { c.look(a).size } else { 0u64 }
+        let pair = i + 1u64 < shown.len() && !opened && detail != .Some(shown[i + 1u64]) && pairs(c, a, shown[i + 1u64], bento)
+        let large = two && size == 1u64
+        let col: u64 = if two && !large && heights[1u64] < heights[0u64] { 1u64 } else { 0u64 }
+        let y = if large { std.num.max(heights[0u64], heights[1u64]) } else { heights[col] }
+        let k: f32 = if large { (884.0 + gap) / WIDTH } else { 1.0 }
+        let half = (WIDTH - gap) / 2.0
+        let h = if size == 2u64 { 70.0 } else if opened { HISTORY } else { body_height(c, a) }
+        let face: Face = if size == 2u64 { .Compact } else if opened { .History } else { .Full }
+        let x0 = col.to_f32() * (WIDTH + gap)
+        out.push(Slot { card: a, x: x0, y: y, w: if pair { half } else { WIDTH }, h: h, k: k, face: face })
+        if pair {
+            out.push(Slot { card: shown[i + 1u64], x: x0 + half + gap, y: y, w: half, h: h, k: k, face: face })
+            i += 1u64
+        }
+        heights[col] = y + h * k + gap
+        if large { heights[1u64] = heights[0u64] }
+        i += 1u64
+    }
+    out
+}
+
+/// Free cards keep their own place in screen pixels; a card without one gets its Classic place beside the board's corner.
+pub fn free_slots(c: pulse.config.Config, unit: f32) -> Vec<Slot> {
+    let grouped = c.clone()
+    grouped.free = false
+    grouped.layout = 0u64
+    let out = slots(grouped, WIDTH, .None)
+    for i in 0u64..out.len() {
+        let look = c.look(out[i].card)
+        let k = look.scale.to_f32() / 100.0
+        let s = out[i]
+        let x = if look.placed { look.x.to_f32() / unit } else { c.x.to_f32() / unit + s.x }
+        let y = if look.placed { look.y.to_f32() / unit } else { c.y.to_f32() / unit + s.y }
+        out[i] = Slot { x: x, y: y, k: k, ..s }
+    }
+    out
+}
+
+pub fn size(list: Vec<Slot>) -> (f32, f32) {
+    let w: f32 = 100.0
+    let h: f32 = 60.0
+    for s in list { w = std.num.max(w, s.right()); h = std.num.max(h, s.bottom()) }
+    (w, h)
+}
+
+/// The nearest edge within 12 points wins: other cards first come, then the screen's edges. Returns the new corner.
+pub fn snap(x: f32, y: f32, w: f32, h: f32, others: Vec<Slot>, screen: ui.Rect, gap: f32) -> (f32, f32) {
+    let bx: f32 = 12.1
+    let by: f32 = 12.1
+    let nx = x
+    let ny = y
+    let xs: Vec<f32> = [screen.x + gap, screen.x + screen.w - gap - w]
+    let ys: Vec<f32> = [screen.y + gap, screen.y + screen.h - gap - h]
+    for o in others {
+        let near_y = y < o.bottom() + 24.0 && y + h > o.y - 24.0
+        let near_x = x < o.right() + 24.0 && x + w > o.x - 24.0
+        if near_y { xs.push(o.right() + gap); xs.push(o.x - gap - w) }
+        if near_x { ys.push(o.bottom() + gap); ys.push(o.y - gap - h); xs.push(o.x); xs.push(o.right() - w) }
+        if near_y { ys.push(o.y); ys.push(o.bottom() - h) }
+    }
+    for t in xs { let d = std.num.max(t - x, x - t); if d < bx { bx = d; nx = t } }
+    for t in ys { let d = std.num.max(t - y, y - t); if d < by { by = d; ny = t } }
+    (nx, ny)
+}
+
+test "meters pair up and the classic board has Pulse's sizes" {
+    let c = pulse.config.Config { gap: 14u64 }
+    let s = slots(c, WIDTH, .None)
+    assert s[0u64] == Slot { card: .Clock, x: 0.0, y: 0.0, w: 442.0, h: 78.0 }
+    assert s[1u64] == Slot { card: .Cpu, x: 0.0, y: 92.0, w: 214.0, h: 186.0 }
+    assert s[2u64] == Slot { card: .Memory, x: 228.0, y: 92.0, w: 214.0, h: 186.0 }
+    assert s[3u64].y == 292.0
+}
+
+test "no layout loses, repeats or overlaps a card, and one opened meter stays inside" {
+    for layout in 0u64..4u64 { for gap in [8u64, 24u64] { for room in [640.0f32, 884.0, 898.0, 1200.0, 3000.0] { for opened in [false, true] {
+        let c = pulse.config.Config { layout: layout, gap: gap, hidden: [] }
+        for i in 0u64..4u64 { c.set_device(i, pulse.remote.Device { host: "nas", user: "me" }) }
+        for i in 0u64..pulse.config.CARDS { let l = c.look(pulse.config.Card.at(i)); l.size = i % 3u64; c.set_look(l) }
+        let list = slots(c, room, if opened { Option<pulse.config.Card>.Some(.Gpu) } else { .None })
+        if layout == 3u64 { assert list.len() == 1u64; continue }
+        let histories: u64 = 0u64
+        for i in 0u64..list.len() {
+            let a = list[i]
+            if a.face is .History { histories += 1u64 }
+            assert a.right() <= std.num.max(room, WIDTH) + 0.1
+            for j in 0u64..i {
+                let b = list[j]
+                assert a.x + 0.05 >= b.right() || b.x + 0.05 >= a.right() || a.y + 0.05 >= b.bottom() || b.y + 0.05 >= a.bottom()
+            }
+        }
+        assert histories == if opened { 1u64 } else { 0u64 }
+        for i in 0u64..pulse.config.CARDS { let found = false; for a in list { if a.card == pulse.config.Card.at(i) { found = true } }; assert found }
+    } } } }
+}
+
+test "free cards keep their own place and size" {
+    let c = pulse.config.Config { free: true, scale: 80u64, x: 80i64, y: 160i64 }
+    let l = c.look(.Network)
+    l.placed = true; l.x = 800i64; l.y = 400i64; l.scale = 150u64
+    c.set_look(l)
+    for s in slots(c, WIDTH, .None) {
+        if s.card is .Network { assert s.x == 1000.0 && s.y == 500.0 && s.k == 1.5 }
+        if s.card is .Clock { assert s.x == 100.0 && s.y == 200.0 }
+    }
+}
+
+test "a card snaps to a neighbour and to the screen, never from far away" {
+    let one: Vec<Slot> = [Slot { card: .Cpu, x: 100.0, y: 100.0, w: 200.0, h: 100.0 }]
+    let screen = ui.Rect.new(0.0, 0.0, 1000.0, 800.0)
+    assert snap(318.0, 104.0, 200.0, 100.0, one, screen, 12.0) == (312.0, 100.0)
+    assert snap(6.0, 500.0, 200.0, 100.0, one, screen, 12.0) == (12.0, 500.0)
+    assert snap(500.0, 400.0, 200.0, 100.0, one, screen, 12.0) == (500.0, 400.0)
+}

@@ -1,0 +1,85 @@
+/// `--demo` shows invented readings, for pictures and for trying the board. It reads nothing from the PC, asks no
+/// other program and saves nothing.
+namespace pulse.demo
+
+fn swing(t: f64, speed: f64, low: f64, high: f64) -> f64 {
+    let a = std.f64.sin(t / speed) * 0.62 + std.f64.sin(t / speed * 2.7 + 1.0) * 0.38
+    low + (high - low) * (a + 1.0) / 2.0
+}
+
+fn quota(minutes: u64, used: f64, left: u64, now: u64) -> pulse.slow.Quota { pulse.slow.Quota { minutes: minutes, used: used, reset: now + left, read: now - 40u64 } }
+
+/// Everything that stays the same while the demo runs.
+pub fn start(mut s: pulse.State) {
+    s.demo = true
+    s.now = pulse.cards.Now { year: 2027u64, month: 1u64, weekday: 5u64, day: 1u64, hour: 10u64, minute: 9u64, second: 6u64, unix: 1798797000u64 }
+    let now = s.now.unix
+    s.cfg.ai = true
+    s.cfg.codex = true
+    s.cfg.claude = true
+    s.cfg.claude_tested = true
+    s.cfg.set_device(0u64, pulse.remote.Device { on: true, name: "Studio NAS", host: "nas.example", user: "reader", system: 1u64, first: "/volume1", second: "/volume2", storage: true })
+    s.cfg.set_device(1u64, pulse.remote.Device { on: true, name: "Workshop", host: "workshop.example", user: "reader", system: 1u64 })
+    s.r.adapter = "Ethernet"
+    s.r.link = 2.5e9
+    s.r.ip = "192.168.1.20"
+    s.r.page_file = 6.0
+    s.r.drives = [
+        pulse.readings.Drive { letter: "C:", total: 1023u64 << 30u64, free: 391u64 << 30u64, busy: 6.0, read: 4200000.0, write: 1100000.0 }
+        pulse.readings.Drive { letter: "D:", total: 1862u64 << 30u64, free: 640u64 << 30u64, busy: 0.4, read: 0.0, write: 0.0 }
+        pulse.readings.Drive { letter: "E:", total: 3725u64 << 30u64, free: 298u64 << 30u64, busy: 21.0, read: 0.0, write: 38000000.0 }
+    ]
+    s.r.pages = 12.0
+    s.weather = pulse.parse.Weather { place: "Lisbon", temp: 17.0, feels: 16.0, humidity: 61.0, wind: 14.0, code: 2i64, at: now }
+    s.health = pulse.slow.Triple { status: "Healthy", a: "4 / 4", b: "41 °C", c: "3%", foot: "All disks report good health", detail: "Four disks report good health." }
+    s.ai = pulse.slow.Triple { status: "Models loaded", a: "2", foot: "assistant-small:8b   +1", detail: "Ollama   ·   2 loaded" }
+    s.remotes[0u64].card = pulse.slow.Triple { status: "Online", a: "63%", b: "28%", c: "44 °C", foot: "↓  18.4 MB/s       ↑  2.1 MB/s", detail: "Linux online" }
+    s.remotes[1u64].card = pulse.slow.Triple { status: "Online", a: "22%", b: "47%", c: "58%", foot: "↓  640.0 KB/s       ↑  120.0 KB/s", detail: "Linux online" }
+    s.plans = pulse.slow.Plans { codex: [quota(300u64, 34.0, 9720u64, now), quota(10080u64, 52.0, 302400u64, now)], claude: [quota(300u64, 41.0, 7860u64, now), quota(10080u64, 23.0, 414000u64, now)], codex_at: now - 40u64, claude_at: now - 40u64 }
+    s.top = ["video-editor|18%|4.2 GB", "browser|7%|3.1 GB", "local-model|5%|9.8 GB", "music|1%|310.0 MB", "files|<1%|120.0 MB"]
+    s.top_cpu = s.top.clone()
+    s.top_memory = ["local-model|5%|9.8 GB", "video-editor|18%|4.2 GB", "browser|7%|3.1 GB", "music|1%|310.0 MB", "files|<1%|120.0 MB"]
+    for i in 0u64..48u64 {
+        let at = now - 17280u64 + i * 360u64
+        // The five-hour windows began anew a while ago, the weekly ones did not.
+        let t = i.to_f64()
+        s.limits.push(pulse.history.Limit { who: "Claude", minutes: 300u64, read: at, reset: if i < 18u64 { now - 10800u64 } else { now + 7860u64 }, used: if i < 18u64 { 38.0 + t * 1.9 } else { (t - 18.0) * 1.4 } })
+        s.limits.push(pulse.history.Limit { who: "ChatGPT", minutes: 300u64, read: at, reset: now + 9720u64, used: 6.0 + t * 0.6 })
+        s.limits.push(pulse.history.Limit { who: "Claude", minutes: 10080u64, read: at, reset: now + 414000u64, used: 16.0 + t * 0.15 })
+        s.limits.push(pulse.history.Limit { who: "ChatGPT", minutes: 10080u64, read: at, reset: now + 302400u64, used: 46.0 + t * 0.13 })
+    }
+    s.sensors = pulse.parse.Sensors { found: true, source: "LibreHardwareMonitor", temp: "56 °C", power: "72 W", fan: "940 RPM" }
+    s.compute = ["local-model|38%"]
+    for i in 0u64..60u64 { tick(mut s, i.to_f64()) }
+    for i in 0u64..24u64 { s.quality.push(13.0 + swing(i.to_f64() * 7.0, 5.0, 0.0, 7.0)) }
+}
+
+fn tick(mut s: pulse.State, t: f64) {
+    s.r.cpu.set(swing(t, 9.0, 24.0, 47.0), "4.85 GHz")
+    s.r.memory.set(swing(t, 40.0, 55.0, 59.0), "36.4 of 64.0 GiB")
+    s.r.gpu.set(swing(t, 12.0, 48.0, 78.0), "61°C · 214 W")
+    s.r.vram.set(swing(t, 50.0, 66.0, 70.0), "16.3 of 24.0 GiB")
+    s.r.vram_gib = 16.3
+    s.r.watts = 214.0
+    s.r.cores = []
+    for i in 0u64..16u64 { s.r.cores.push(swing(t + i.to_f64() * 5.0, 4.0, 8.0, 70.0)) }
+    s.r.down.set(swing(t, 6.0, 9.0e6, 4.1e7), "")
+    s.r.up.set(swing(t, 7.0, 1.2e6, 6.0e6), "")
+    s.r.read_bytes = 4200000.0
+    s.r.write_bytes = 39100000.0
+}
+
+/// One second later. The clock keeps to its minute, so a picture always shows the same time.
+pub fn step(mut s: pulse.State) {
+    s.now.second = (s.now.second + 1u64) % 60u64
+    tick(mut s, 60.0 + s.beats.to_f64())
+    if s.beats % 5u64 == 0u64 { s.quality.push(13.0 + swing(s.beats.to_f64() * 7.0, 5.0, 0.0, 7.0)) }
+}
+
+test "the demo asks for nothing" {
+    let s = pulse.State {}
+    start(mut s)
+    step(mut s)
+    assert s.r.cpu.hist.len() == 60u64 && s.quality.samples.len() == 24u64
+    assert pulse.due_jobs(mut s).is_empty()
+}

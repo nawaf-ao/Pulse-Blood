@@ -1,0 +1,19 @@
+Package {
+    name: "make"
+    version: "0.9.0-rc.1"
+    entry: "make.main"
+    deps: [
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"
+            "FindWindowW", "GetWindowRect", "PrintWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject", "GetDIBits", "DeleteObject", "DeleteDC", "SetProcessDpiAwarenessContext"
+            "GdiplusStartup", "GdiplusShutdown", "GdipCreateBitmapFromScan0", "GdipGetImageGraphicsContext", "GdipDeleteGraphics", "GdipDisposeImage", "GdipSetTextRenderingHint"
+            "GdipCreateFontFamilyFromName", "GdipDeleteFontFamily", "GdipCreateFont", "GdipDeleteFont", "GdipCreateSolidFill", "GdipDeleteBrush", "GdipDrawString", "GdipCreateStringFormat", "GdipSetStringFormatAlign", "GdipDeleteStringFormat"
+            "LocalAlloc", "LocalFree", "RtlMoveMemory", "Sleep"
+        ]
+        windows: Link { libs: ["kernel32", "user32", "gdi32", "gdiplus"], ld_flags: [] }
+    } }
+}

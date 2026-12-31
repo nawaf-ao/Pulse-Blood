@@ -1,0 +1,140 @@
+/// Compares a release that the owner downloaded with its checksum list. Nothing is downloaded, opened or installed here.
+namespace pulse.release
+
+pub const VERSION: str = "0.9.0-rc.1"
+
+const KINDS: [str; 3] = ["Setup.exe", "Portable.zip", "Source.zip"]
+
+/// Major, minor, patch, stage (beta, rc, final) and its number.
+pub fn parts(version: str) -> Option<[u64; 5]> {
+    if version.is_empty() || version.len() > 40u64 { return .None }
+    let halves = version.split("-")
+    if halves.len() > 2u64 { return .None }
+    let out: [u64; 5] = [0u64, 0u64, 0u64, 2u64, 0u64]
+    let front = halves[0u64].split(".")
+    if front.len() != 3u64 { return .None }
+    for i in 0u64..3u64 { let .Some(n) = plain(front[i]) else { return .None }; out[i] = n }
+    if halves.len() == 2u64 {
+        let back = halves[1u64].split(".")
+        if back.len() != 2u64 { return .None }
+        out[3u64] = match back[0u64] { "beta" => 0u64, "rc" => 1u64, _ => return .None }
+        let .Some(n) = plain(back[1u64]) else { return .None }
+        if n == 0u64 { return .None }
+        out[4u64] = n
+    }
+    .Some(out)
+}
+
+/// A number without leading zeros.
+fn plain(s: str) -> Option<u64> {
+    let .Some(n) = pulse.parse.number(s) else { return .None }
+    if n > 999999u64 || "$n" != s { .None } else { .Some(n) }
+}
+
+/// 1 when `a` is newer than `b`, -1 when it is older.
+pub fn compare(a: str, b: str) -> i64 {
+    let .Some(x) = parts(a) else { return 0i64 }
+    let .Some(y) = parts(b) else { return 0i64 }
+    for i in 0u64..5u64 { if x[i] > y[i] { return 1i64 }; if x[i] < y[i] { return -1i64 } }
+    0i64
+}
+
+pub struct List { version: str = "", names: Vec<str> = [], sums: Vec<str> = [] }
+
+/// Exactly the three files of one release, each once.
+pub fn read(text: str) -> Option<List> {
+    if text.is_empty() || text.len() > 2048u64 { return .None }
+    let lines = text.replace("\r\n", "\n").split("\n")
+    if lines.len() == 4u64 && !lines[3u64].is_empty() { return .None }
+    if lines.len() < 3u64 || lines.len() > 4u64 { return .None }
+    let out = List {}
+    for i in 0u64..3u64 {
+        let a = lines[i].split("  ")
+        if a.len() != 2u64 || !is_sum(a[0u64]) { return .None }
+        let rest = a[1u64].strip_prefix("PulseBlood-") ?? return .None
+        let found = false
+        for kind in KINDS {
+            let version = rest.strip_suffix("-$kind") ?? ""
+            if version.is_empty() { continue }
+            if parts(version) is .None || (!out.version.is_empty() && out.version != version) { return .None }
+            out.version = version
+            found = true
+        }
+        if !found || out.names.contains(a[1u64]) { return .None }
+        out.names.push(a[1u64].clone())
+        out.sums.push(pulse.parse.lower(a[0u64]))
+    }
+    .Some(out)
+}
+
+fn is_sum(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0u64..64u64 { let b = std.text.byte(s, i); if !((b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8)) { return false } }
+    true
+}
+
+pub fn sum(data: Vec<u8>) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in std.crypto.sha256(data) {
+        std.text.push_scalar(mut out, std.text.byte(digits, (b >> 4u8).to_u64()).to_u32())
+        std.text.push_scalar(mut out, std.text.byte(digits, (b & 15u8).to_u64()).to_u32())
+    }
+    out
+}
+
+fn last_part(path: str) -> str { let a = path.split("\\"); a[a.len() - 1u64].clone() }
+
+/// Only a file on a drive of this PC, never a network path.
+fn local(path: str) -> bool { path.len() > 3u64 && std.text.byte(path, 1u64) == 58u8 && std.text.byte(path, 2u64) == 92u8 }
+
+/// The list the owner chose: its version, or why it cannot be used.
+pub fn open(path: str) -> Option<List> needs { std.sys.Fs } {
+    if !local(path) { return .None }
+    try { let at = std.sys.Fs.stat(path)?; if at.len > 2048u64 { return .None }; read(std.sys.Fs.read_text(path)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+}
+
+pub fn verdict(list: List) -> str {
+    match compare(list.version, VERSION) { 1i64 => "The list is for ${list.version}, which is newer than your $VERSION.", -1i64 => "The list is for ${list.version}. Your $VERSION is newer.", _ => "The list is for $VERSION, the version you run." }
+}
+
+pub fn matches(list: List, path: str) -> str needs { std.sys.Fs } {
+    let bad = "The file does not match this list. Do not open it."
+    if !local(path) { return "Choose a file on a drive of this PC." }
+    let want = ""
+    for i in 0u64..list.names.len() { if list.names[i] == last_part(path) { want = list.sums[i].clone() } }
+    if want.is_empty() { return "The list does not name this file. Do not open it." }
+    try {
+        if std.sys.Fs.stat(path)?.len > 268435456u64 { return bad }
+        if sum(std.sys.Fs.read(path)?) == want { "The file is complete and unchanged. This does not prove who made the list, so check where you got it." } else { bad }
+    } catch { std.sys.IoError { .. } => "The file could not be read." }
+}
+
+test "versions compare like releases do" {
+    assert compare("0.9.0-rc.1", "0.9.0-beta.99") == 1i64 && compare("0.9.0", "0.9.0-rc.1") == 1i64
+    assert compare("0.9.0-beta.2", "0.9.0-beta.11") == -1i64 && compare("1.0.0", "1.0.0") == 0i64
+    assert parts("0.9.0-rc.01") is .None && parts("0.9") is .None && parts("0.9.0-rc.0") is .None && parts(VERSION) is .Some(_)
+}
+
+test "only an exact checksum list is accepted" {
+    let a = std.text.repeat("a", 64u64)
+    let good = "$a  PulseBlood-0.9.0-rc.1-Setup.exe\n$a  PulseBlood-0.9.0-rc.1-Portable.zip\n$a  PulseBlood-0.9.0-rc.1-Source.zip"
+    let .Some(l) = read("$good\n") else { assert false; return }
+    assert l.version == "0.9.0-rc.1" && l.names.len() == 3u64 && read(good) is .Some(_)
+    // Our own release tool ends the last line too.
+    assert read("$good\n") is .Some(_)
+    for bad in ["${good}x", good.replace("Setup.exe", "Source.zip"), good.replace("rc.1", "rc.01"), good.replace("PulseBlood", "../PulseBlood"), good.replace("1-Setup", "2-Setup"), good.strip_prefix("a") ?? "", ""] { assert read(bad) is .None }
+}
+
+test "a changed download is noticed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:\\d")?
+        std.sys.write_text("C:\\d\\PulseBlood-0.9.0-rc.1-Setup.exe", "abc")?
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let l = List { version: "0.9.0-rc.1", names: ["PulseBlood-0.9.0-rc.1-Setup.exe"], sums: [abc] }
+        assert matches(l, "C:\\d\\PulseBlood-0.9.0-rc.1-Setup.exe").starts_with("The file is complete")
+        std.sys.write_text("C:\\d\\PulseBlood-0.9.0-rc.1-Setup.exe", "abd")?
+        assert matches(l, "C:\\d\\PulseBlood-0.9.0-rc.1-Setup.exe").contains("does not match")
+        assert matches(l, "C:\\d\\other.exe").contains("does not name") && matches(l, "\\\\nas\\x.exe").contains("drive of this PC")
+    }
+}

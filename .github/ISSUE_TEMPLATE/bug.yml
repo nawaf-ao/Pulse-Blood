@@ -1,0 +1,56 @@
+name: Bug report
+description: Describe a problem you can reproduce in Pulse Blood.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report is public. Use invented examples and text only. For a suspected vulnerability or privacy leak, follow SECURITY.md and keep details private.
+  - type: input
+    id: version
+    attributes:
+      label: Pulse Blood and Windows versions
+      placeholder: "Pulse Blood 0.9.0-rc.1 on Windows 11, 150% scaling"
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: How do you run Pulse Blood?
+      options:
+        - Setup
+        - Portable
+        - Built from source
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Start with the card or setting you changed. Use sample readings only.
+      placeholder: |
+        1. Set CPU to a dial and RAM to a graph.
+        2. Close Pulse Blood from the tray.
+        3. Reopen Pulse Blood.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Mention how often it happens and any workaround you found.
+    validations:
+      required: true
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed personal details, addresses, paths and secrets. I included no logs, screenshots, settings, service replies or attachments.
+          required: true

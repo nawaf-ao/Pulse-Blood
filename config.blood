@@ -1,0 +1,543 @@
+/// What the user can change, saved as one JSON file in Pulse Blood's own folder.
+namespace pulse.config
+
+@derive(Copy, Eq, Show) pub enum Card { Clock, Cpu, Memory, Network, Quality, Gpu, Vram, Drives, Health, Ai, Nas, Dev2, Dev3, Dev4, Plans, Top, Sensors }
+
+pub const CARDS: u64 = 17u64
+
+pub fn Card.at(i: u64) -> Card {
+    let all: [Card; 17] = [.Clock, .Cpu, .Memory, .Network, .Quality, .Gpu, .Vram, .Drives, .Health, .Ai, .Nas, .Dev2, .Dev3, .Dev4, .Plans, .Top, .Sensors]
+    all[i % CARDS]
+}
+
+/// The name used in the settings file and in the settings window.
+pub fn Card.label(c: Card) -> str {
+    match c {
+        .Clock => "Clock", .Cpu => "CPU", .Memory => "Memory", .Network => "Network"
+        .Quality => "Internet quality", .Gpu => "GPU", .Vram => "VRAM", .Drives => "Drives"
+        .Health => "Disk health", .Ai => "AI workloads", .Nas => "Device 1", .Dev2 => "Device 2", .Dev3 => "Device 3", .Dev4 => "Device 4", .Plans => "Plan usage", .Top => "Top processes", .Sensors => "Hardware"
+    }
+}
+
+pub fn Card.from_label(s: str) -> Option<Card> {
+    for i in 0u64..CARDS {
+        let c = Card.at(i)
+        if c.label() == s { return .Some(c) }
+    }
+    .None
+}
+
+/// Which of the four remote devices a card shows.
+pub fn Card.device(c: Card) -> Option<u64> { match c { .Nas => .Some(0u64), .Dev2 => .Some(1u64), .Dev3 => .Some(2u64), .Dev4 => .Some(3u64), _ => .None } }
+
+pub fn device_card(slot: u64) -> Card { [Card.Nas, .Dev2, .Dev3, .Dev4][slot % 4u64] }
+
+pub fn Card.is_meter(c: Card) -> bool { c is .Cpu | .Memory | .Gpu | .Vram }
+
+/// What one card does differently from the board. -1 follows the board.
+@derive(std.Json, Eq)
+pub struct CardLook {
+    card: str = ""
+    theme: i64 = -1i64
+    glass: i64 = -1i64
+    design: i64 = -1i64
+    opacity: u64 = 100u64
+    /// Bento tile: 0 normal, 1 large, 2 small.
+    size: u64 = 0u64
+    /// The place and size of a free card, in screen pixels.
+    placed: bool = false
+    x: i64 = 0i64
+    y: i64 = 0i64
+    scale: u64 = 100u64
+}
+
+@derive(std.Json, Eq)
+pub struct Config {
+    version: u64 = 3u64
+    /// Blood, this program's own theme.
+    theme: u64 = 8u64
+    tint: u64 = 0u64
+    design: u64 = 1u64
+    opacity: u64 = 100u64
+    scale: u64 = 80u64
+    x: i64 = 40i64
+    y: i64 = 40i64
+    locked: bool = false
+    topmost: bool = false
+    click_through: bool = false
+    twelve_hour: bool = true
+    alerts: bool = true
+    public_ip: bool = false
+    weather: bool = false
+    /// Read only from versions before 3, where it was the user@host of the one NAS.
+    nas: str = ""
+    /// Up to four other computers. Like every permission below, they are kept encrypted in a file of their own.
+    devices: Vec<pulse.remote.Device> = []
+    /// Permissions: read Ollama, ask the Codex client, ask the Claude client. New users start with everything off.
+    ai: bool = false
+    codex: bool = false
+    claude: bool = false
+    /// The Claude client answered without using a model turn. Without this it is never asked automatically.
+    claude_tested: bool = false
+    /// Limit alerts that were already shown.
+    told: Vec<pulse.alerts.Told> = []
+    hidden: Vec<str> = ["AI workloads", "Device 1", "Plan usage", "Top processes", "Hardware", "Internet quality"]
+    order: Vec<str> = []
+    looks: Vec<CardLook> = []
+    /// Classic, Bento, Dock, Focus.
+    layout: u64 = 0u64
+    gap: u64 = 14u64
+    free: bool = false
+    snap: bool = true
+    /// Glass transparency in percent.
+    glass: u64 = 24u64
+    keep_looks: bool = false
+    oled: bool = false
+    /// Theme's own, round, square.
+    corners: u64 = 0u64
+    /// Segoe, rounded, fixed width.
+    face: u64 = 0u64
+    heat: bool = false
+    dim: bool = false
+    smooth: bool = false
+    saver: bool = false
+    cpu_limit: u64 = 95u64
+    ram_limit: u64 = 92u64
+    vram_limit: u64 = 95u64
+    net_alert: bool = true
+    drive_alert: bool = true
+    disk_alert: bool = true
+    /// Read only from versions before 3. Each device has its own switch now.
+    nas_alert: bool = true
+    /// 0 off, 1 at 80, 95 and 100 percent, 2 at 95 and 100 percent.
+    plan_alert: u64 = 1u64
+    spacing: u64 = 10u64
+    snooze_until: u64 = 0u64
+    quiet: bool = true
+    keep_history: bool = false
+    keep_traffic: bool = false
+    plan_private: bool = false
+    bits: bool = false
+    /// A network adapter's name; empty follows Windows.
+    adapter: str = ""
+    pins: Vec<str> = []
+    /// A chosen weather city; empty finds it from the internet address.
+    city: str = ""
+    lat: f64 = 0.0
+    lon: f64 = 0.0
+    tray_cpu: bool = true
+    tray_ram: bool = true
+    tray_gpu: bool = false
+    tray_net: bool = false
+    tray_vram: bool = false
+    tray_drives: bool = false
+    /// Only the drop stays, and a click on it opens the overview.
+    tray_one: bool = false
+    /// The red drop stays beside the six icons. Without it they are enough to reach everything.
+    tray_drop: bool = false
+    /// Read only from older files. `rank` replaced it.
+    top_by_memory: bool = false
+    /// Top processes by CPU, memory, graphics card or data read and written.
+    rank: u64 = 0u64
+    /// Reads every four seconds while a full-screen game runs.
+    game: bool = true
+    /// Everyday, Editing, Gaming, Development.
+    profile: u64 = 0u64
+    /// Off hides every card; the tray icon stays.
+    board: bool = true
+}
+
+pub const PROFILES: [str; 4] = ["Everyday", "Editing", "Gaming", "Development"]
+
+/// The parts that belong to the owner and not to a look. They stay when a profile or a shared layout is loaded.
+pub fn Config.keep_private(mut c: Config, from: Config) {
+    c.nas = from.nas.clone()
+    c.devices = from.devices.clone()
+    c.ai = from.ai
+    c.codex = from.codex
+    c.claude = from.claude
+    c.claude_tested = from.claude_tested
+    c.city = from.city.clone()
+    c.lat = from.lat
+    c.lon = from.lon
+    c.weather = from.weather
+    c.public_ip = from.public_ip
+    c.told = from.told.clone()
+    c.adapter = from.adapter.clone()
+    c.pins = from.pins.clone()
+    c.snooze_until = from.snooze_until
+    c.keep_history = from.keep_history
+    c.keep_traffic = from.keep_traffic
+    c.plan_private = from.plan_private
+    c.alerts = from.alerts
+    c.profile = from.profile
+}
+
+/// A copy without anything personal, for sharing.
+pub fn Config.shared(c: Config) -> Config {
+    let out = c.clone()
+    out.keep_private(Config {})
+    out
+}
+
+pub fn Config.theme_of(c: Config) -> pulse.art.Theme { pulse.art.Theme.at(c.theme) }
+
+pub fn Config.look(c: Config, card: Card) -> CardLook {
+    let name = card.label()
+    for l in c.looks { if l.card == name { return l.clone() } }
+    CardLook { card: name }
+}
+
+pub fn Config.set_look(mut c: Config, move l: CardLook) {
+    c.looks.retain { o => o.card != l.card }
+    if l != (CardLook { card: l.card.clone() }) { c.looks.push(l) }
+}
+
+pub fn Config.theme_for(c: Config, card: Card) -> pulse.art.Theme {
+    let own = c.look(card).theme
+    if own < 0i64 { c.theme_of() } else { pulse.art.Theme.at(own.to_u64()) }
+}
+
+pub fn Config.design_for(c: Config, card: Card) -> pulse.art.Design {
+    let own = c.look(card).design
+    pulse.art.Design.at(if own < 0i64 { c.design } else { own.to_u64() })
+}
+
+/// The design's place in the list, for a check mark.
+pub fn design_number(c: Config, card: Card) -> u64 {
+    for i in 0u64..6u64 { if pulse.art.Design.at(i) == c.design_for(card) { return i } }
+    0u64
+}
+
+pub fn Config.glass_for(c: Config, card: Card) -> u64 {
+    let own = c.look(card).glass
+    if own < 0i64 { c.glass } else { own.to_u64() }
+}
+
+/// A new board theme brings every card back into the group, unless the owner keeps individual themes.
+pub fn Config.set_theme(mut c: Config, n: u64) {
+    c.theme = n
+    if !c.keep_looks { c.match_all() }
+}
+
+pub fn Config.match_all(mut c: Config) {
+    for i in 0u64..CARDS { let l = c.look(Card.at(i)); l.theme = -1i64; l.glass = -1i64; c.set_look(l) }
+}
+
+/// True when any visible card is drawn with this theme.
+pub fn Config.uses(c: Config, t: pulse.art.Theme) -> bool {
+    for i in 0u64..CARDS { if c.shows(Card.at(i)) && c.theme_for(Card.at(i)) == t { return true } }
+    false
+}
+
+/// The first device card can always be shown, the others once they are set up.
+pub fn Config.offers(c: Config, card: Card) -> bool { match card.device() { .Some(n) => n == 0u64 || c.device(n).ready(), .None => true } }
+
+pub fn Config.shows(c: Config, card: Card) -> bool { !c.hidden.contains(card.label()) && c.offers(card) }
+
+pub fn Config.reveal(mut c: Config, card: Card) { let name = card.label(); c.hidden.retain { h => h != name } }
+
+pub fn Config.device(c: Config, slot: u64) -> pulse.remote.Device { if slot < c.devices.len() { c.devices[slot].clone() } else { pulse.remote.Device {} } }
+
+pub fn Config.set_device(mut c: Config, slot: u64, move d: pulse.remote.Device) {
+    while c.devices.len() <= slot { c.devices.push(pulse.remote.Device {}) }
+    c.devices[slot] = d
+}
+
+/// A card's name for the owner. A device shows the name it was given.
+pub fn Config.title(c: Config, card: Card) -> str {
+    let .Some(slot) = card.device() else { return card.label() }
+    let d = c.device(slot)
+    if !d.name.is_empty() { d.name.clone() } else if slot == 0u64 && (d.host.is_empty() || d.storage) { "NAS" } else { card.label() }
+}
+
+pub fn Config.toggle(mut c: Config, card: Card) {
+    let name = card.label()
+    if c.hidden.contains(name) { c.hidden.retain { h => h != name } } else { c.hidden.push(name.clone()) }
+}
+
+/// The saved order first, then any card the file does not mention, so a new card is never lost.
+pub fn Config.cards(c: Config) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for name in c.order {
+        if Card.from_label(name) is .Some(card) && !out.contains(card) { out.push(card) }
+    }
+    for i in 0u64..CARDS {
+        let card = Card.at(i)
+        if !out.contains(card) { out.push(card) }
+    }
+    out
+}
+
+/// Moves `card` one place earlier or later among the visible cards.
+pub fn Config.shift(mut c: Config, card: Card, later: bool) {
+    let all = c.cards()
+    let from: u64 = 0u64
+    while from < all.len() && all[from] != card { from += 1u64 }
+    if from >= all.len() { return }
+    let to = from
+    loop {
+        if later {
+            if to + 1u64 >= all.len() { return }
+            to += 1u64
+        } else {
+            if to == 0u64 { return }
+            to -= 1u64
+        }
+        if c.shows(all[to]) { break }
+    }
+    let other = all[to]
+    all[to] = card
+    all[from] = other
+    let names: Vec<str> = []
+    for k in all { names.push(k.label()) }
+    c.order = move names
+}
+
+/// 0 switches a load alert off; otherwise 50 to 100 percent.
+fn limit(n: u64, usual: u64) -> u64 { if n == 0u64 || (n >= 50u64 && n <= 100u64) { n } else { usual } }
+
+/// Puts `card` where `target` is now, for a card dropped on another one.
+pub fn Config.drop_on(mut c: Config, card: Card, target: Card) {
+    if card == target { return }
+    let all = c.cards()
+    let names: Vec<str> = []
+    let from: u64 = 0u64
+    let to: u64 = 0u64
+    for i in 0u64..all.len() { if all[i] == card { from = i }; if all[i] == target { to = i } }
+    for i in 0u64..all.len() {
+        if all[i] == card { continue }
+        if all[i] == target && from > to { names.push(card.label()) }
+        names.push(all[i].label())
+        if all[i] == target && from < to { names.push(card.label()) }
+    }
+    c.order = move names
+}
+
+const OLD_NAS: str = "Older NAS"
+
+/// Limits every number, so a damaged or hand-edited file cannot hide the board.
+pub fn Config.cleaned(move c: Config) -> Config {
+    // The Hardware card is new in version 2. It needs a sensor program, so it starts hidden for everyone.
+    if c.version < 2u64 { c.version = 2u64; if c.shows(.Sensors) { c.toggle(.Sensors) } }
+    // Version 3 has four devices and asks for permission before it uses another program. Whoever comes from an
+    // earlier version was already using these, so they stay on.
+    if c.version < 3u64 {
+        c.version = 3u64
+        c.ai = true
+        c.codex = true
+        c.claude = true
+        c.claude_tested = true
+        if c.devices.is_empty() && !c.nas.is_empty() { c.devices = [pulse.remote.from_nas(c.nas, c.nas_alert)] }
+        c.nas = ""
+        for i in 0u64..c.hidden.len() { if c.hidden[i] == OLD_NAS { c.hidden[i] = "Device 1" } }
+        for i in 0u64..c.order.len() { if c.order[i] == OLD_NAS { c.order[i] = "Device 1" } }
+        let kept: Vec<CardLook> = []
+        for l in c.looks { let k = l.clone(); if k.card == OLD_NAS { k.card = "Device 1" }; kept.push(k) }
+        c.looks = move kept
+    }
+    let devices: Vec<pulse.remote.Device> = []
+    for i in 0u64..std.num.min(c.devices.len(), pulse.remote.SLOTS) { devices.push(if c.devices[i].problem().is_empty() { c.devices[i].clone() } else { pulse.remote.Device {} }) }
+    c.devices = move devices
+    c.theme = std.num.min(c.theme, pulse.art.THEMES - 1u64)
+    c.layout = std.num.min(c.layout, 3u64)
+    c.profile = std.num.min(c.profile, 3u64)
+    if c.top_by_memory { c.top_by_memory = false; c.rank = 1u64 }
+    c.rank = std.num.min(c.rank, 3u64)
+    c.gap = std.num.clamp(c.gap, 4u64, 32u64)
+    c.glass = std.num.min(c.glass, 100u64)
+    c.corners = std.num.min(c.corners, 2u64)
+    c.face = std.num.min(c.face, 2u64)
+    c.cpu_limit = limit(c.cpu_limit, 95u64)
+    c.ram_limit = limit(c.ram_limit, 92u64)
+    c.vram_limit = limit(c.vram_limit, 95u64)
+    c.plan_alert = std.num.min(c.plan_alert, 2u64)
+    c.spacing = std.num.clamp(c.spacing, 10u64, 300u64)
+    if c.lat < -90.0 || c.lat > 90.0 || c.lon < -180.0 || c.lon > 180.0 { c.city = "" }
+    let looks: Vec<CardLook> = []
+    for l in c.looks {
+        if Card.from_label(l.card) is .None { continue }
+        let k = l.clone()
+        k.theme = std.num.clamp(k.theme, -1i64, pulse.art.THEMES.to_i64() - 1i64)
+        k.glass = std.num.clamp(k.glass, -1i64, 100i64)
+        k.design = std.num.clamp(k.design, -1i64, 5i64)
+        k.opacity = std.num.clamp(k.opacity, 20u64, 100u64)
+        k.size = std.num.min(k.size, 2u64)
+        k.scale = std.num.clamp(k.scale, 50u64, 200u64)
+        looks.push(k)
+    }
+    c.looks = move looks
+    c.tint = std.num.min(c.tint, 6u64)
+    c.design = std.num.min(c.design, 5u64)
+    c.opacity = std.num.clamp(c.opacity, 20u64, 100u64)
+    c.scale = std.num.clamp(c.scale, 50u64, 200u64)
+    c
+}
+
+pub fn folder() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var("LOCALAPPDATA") ?? "."
+    "$base\\PulseBlood"
+}
+
+/// The saved settings, the backup if the file is damaged, or the defaults.
+/// Settings from the folder, or for a first start the prepared ones beside the program, if any.
+pub fn first(dir: str, program: str) -> Config needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists("$dir\\settings.json") ?? false) && !(std.sys.Fs.exists("$dir\\settings.json.bak") ?? false) {
+        let parts = program.split("\\")
+        let folder = ""
+        for i in 0u64..std.num.max(parts.len(), 1u64) - 1u64 { folder = "$folder${parts[i]}\\" }
+        if read(folder, "first-settings.json") is .Some(c) { return Config.cleaned(move c) }
+    }
+    load(dir)
+}
+
+pub fn read(folder: str, name: str) -> Option<Config> needs { std.sys.Fs } {
+    try {
+        let text = std.sys.Fs.read_text("$folder$name")?
+        Option<Config>.Some(std.json.decode<Config>(text)?)
+    } catch {
+        std.sys.IoError { .. } => Option<Config>.None
+        std.Malformed { .. } => Option<Config>.None
+        std.json.Bad { .. } => Option<Config>.None
+    }
+}
+
+pub fn load(dir: str) -> Config needs { std.sys.Fs } {
+    for name in ["settings.json", "settings.json.bak"] {
+        if read("$dir\\", name) is .Some(c) { return Config.cleaned(move c) }
+    }
+    Config {}
+}
+
+/// Writes a new file first and then swaps it in, keeping the previous one as the backup.
+pub fn save(dir: str, c: Config) needs { std.sys.Fs } fails { std.sys.IoError } { save_as(dir, "settings.json", c)? }
+
+pub fn save_as(dir: str, name: str, c: Config) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let path = "$dir\\$name"
+    std.sys.write_text("$path.new", std.json.encode(c))?
+    if std.sys.Fs.exists(path)? { std.sys.Fs.rename(path, "$path.bak")? }
+    std.sys.Fs.rename("$path.new", path)?
+}
+
+test "hiding and showing a card keeps its place" {
+    let c = Config {}
+    let before = pulse.board.slots(c, 442.0, .None)
+    c.toggle(.Network)
+    assert !c.shows(.Network)
+    assert pulse.board.slots(c, 442.0, .None).len() == before.len() - 1u64
+    c.toggle(.Network)
+    assert pulse.board.slots(c, 442.0, .None) == before
+}
+
+test "moving a card skips hidden ones and stops at the ends" {
+    let c = Config {}
+    c.toggle(.Quality)
+    c.toggle(.Network)
+    c.shift(.Memory, true)
+    let order = c.cards()
+    assert order[2u64] == .Quality
+    assert order[4u64] == .Memory
+    c.shift(.Clock, false)
+    assert c.cards()[0u64] == .Clock
+}
+
+test "settings survive a round trip and bad numbers are limited" {
+    let c = Config { theme: 1u64, x: -1900i64, hidden: ["CPU"] }
+    let back = std.json.decode<Config>(std.json.encode(c))?
+    assert back == c
+    let odd = Config.cleaned(Config { theme: 99u64, scale: 0u64, opacity: 5u64 })
+    assert odd.theme == pulse.art.THEMES - 1u64
+    assert odd.scale == 50u64
+    assert odd.opacity == 20u64
+}
+
+test "a damaged file falls back to the backup" {
+    provide { std.sys.MemFs } {
+        save("d", Config { tint: 2u64 })?
+        save("d", Config { tint: 4u64 })?
+        assert load("d").tint == 4u64
+        std.sys.write_text("d\\settings.json", "broken")?
+        assert load("d").tint == 2u64
+        assert load("nowhere") == Config {}
+    }
+}
+
+test "a first start uses the prepared settings, later starts do not" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("C:\\app")?
+        std.sys.write_text("C:\\app\\first-settings.json", "{\"version\":1,\"scale\":100}")?
+        assert first("C:\\home", "C:\\app\\pulse.exe").scale == 100u64
+        assert first("C:\\home", "C:\\other\\pulse.exe").scale == 80u64
+        let c = Config { scale: 60u64 }
+        save("C:\\home", c)?
+        assert first("C:\\home", "C:\\app\\pulse.exe").scale == 60u64
+    }
+}
+
+test "a board theme clears card themes unless they are kept" {
+    let c = Config {}
+    let l = c.look(.Cpu)
+    l.theme = 4i64
+    c.set_look(l)
+    assert c.uses(.Glass) && c.theme_for(.Cpu) is .Glass && c.theme_for(.Memory) is .Blood
+    c.keep_looks = true
+    c.set_theme(5u64)
+    assert c.theme_for(.Cpu) is .Glass && c.theme_for(.Memory) is .Carbon
+    c.keep_looks = false
+    c.set_theme(6u64)
+    assert c.theme_for(.Cpu) is .Minimal && !c.uses(.Glass) && c.looks.is_empty()
+}
+
+test "a dropped card takes the other card's place" {
+    let c = Config {}
+    c.drop_on(.Network, .Cpu)
+    assert c.cards()[1u64] is .Network && c.cards()[2u64] is .Cpu
+    c.drop_on(.Clock, .Memory)
+    assert c.cards()[0u64] is .Network && c.cards()[2u64] is .Memory && c.cards()[3u64] is .Clock
+}
+
+test "settings from the first version still load" {
+    let c = std.json.decode<Config>("{\"version\":1,\"theme\":3,\"scale\":80,\"hidden\":[\"Top processes\"]}")?
+    assert c.gap == 14u64 && c.cpu_limit == 95u64 && c.snap && c.looks.is_empty()
+    let now = Config.cleaned(c)
+    assert now.version == 3u64 && now.codex && now.claude && now.claude_tested && now.ai && !now.shows(.Sensors) && !now.shows(.Top) && now.shows(.Ai)
+    now.toggle(.Sensors)
+    assert Config.cleaned(now).shows(.Sensors)
+}
+
+test "a shared layout carries nothing personal" {
+    let mine = pulse.remote.Device { on: true, host: "nas", user: "me" }
+    let c = Config { devices: [mine.clone()], codex: true, city: "Lisbon", lat: 38.7, layout: 2u64, theme: 5u64 }
+    let out = c.shared()
+    assert out.devices.is_empty() && !out.codex && out.city.is_empty() && out.lat == 0.0 && out.layout == 2u64 && out.theme == 5u64
+    out.keep_private(c)
+    assert out.devices[0u64] == mine && out.codex && out.city == "Lisbon"
+}
+
+test "a layout saved for sharing loads into other settings without touching personal ones" {
+    provide { std.sys.MemFs } {
+        let mine = Config { devices: [pulse.remote.Device { host: "nas", user: "me" }], theme: 6u64, layout: 1u64, city: "Lisbon" }
+        save_as("d", "shared.json", mine.shared())?
+        assert !std.sys.Fs.read_text("d\\shared.json")?.contains("\"me\"")
+        let other = Config { devices: [pulse.remote.Device { host: "box", user: "you" }], alerts: false }
+        let .Some(next) = read("d\\", "shared.json") else { assert false; return }
+        next.keep_private(other)
+        assert next.theme == 6u64 && next.layout == 1u64 && next.devices[0u64].host == "box" && !next.alerts && next.city.is_empty()
+    }
+}
+
+test "the one NAS of version 2 becomes the first device and keeps its place" {
+    let c = std.json.decode<Config>("{\"version\":2,\"nas\":\"me@192.0.2.5\",\"nas_alert\":false,\"hidden\":[\"AI workloads\"],\"order\":[\"Older NAS\",\"CPU\"],\"looks\":[{\"card\":\"Older NAS\",\"scale\":150}]}")?
+    let now = Config.cleaned(c)
+    assert now.nas.is_empty() && now.devices.len() == 1u64 && now.devices[0u64].host == "192.0.2.5" && !now.devices[0u64].alerts
+    assert now.cards()[0u64] is .Nas && now.look(.Nas).scale == 150u64 && now.shows(.Nas) && !now.shows(.Dev2)
+    assert now.title(.Nas) == "Older NAS" && Config {}.title(.Nas) == "NAS" && now.title(.Dev3) == "Device 3"
+}
+
+test "new users start with every connection off" {
+    let c = Config {}
+    assert !c.ai && !c.codex && !c.claude && !c.weather && !c.public_ip && c.devices.is_empty() && !c.shows(.Plans) && !c.shows(.Nas)
+    c.set_device(2u64, pulse.remote.Device { host: "pi", user: "reader" })
+    assert c.devices.len() == 3u64 && c.shows(.Dev3) && !c.shows(.Dev2)
+}

@@ -1,0 +1,120 @@
+/// Keeps connections and permissions encrypted for this Windows account, apart from the look of the board.
+/// Windows does the encryption, so there is no key in this program and the file is useless on another PC.
+namespace pulse.vault
+
+pub extern service Seal {
+    fn describe(@ptr rule: [u16], flags: u32, mut h: u64) -> i32 = "NCryptCreateProtectionDescriptor"
+    fn close(h: u64) -> i32 = "NCryptCloseProtectionDescriptor"
+    fn protect(h: u64, flags: u32, @ptr data: [u8], size: u32, mem: u64, window: u64, mut out: u64, mut len: u32) -> i32 = "NCryptProtectSecret"
+    fn open(h: u64, flags: u32, @ptr data: [u8], size: u32, mem: u64, window: u64, mut out: u64, mut len: u32) -> i32 = "NCryptUnprotectSecret"
+    fn copy(@ptr mut to: [u8], from: u64, size: u64) = "RtlMoveMemory"
+    fn free(at: u64) -> u64 = "LocalFree"
+}
+
+const FILE: str = "connections.dat"
+const LIMIT: u64 = 65536u64
+
+@derive(std.Json, Eq)
+pub struct Kept {
+    version: u64 = 1u64
+    devices: Vec<pulse.remote.Device> = []
+    ai: bool = false
+    codex: bool = false
+    claude: bool = false
+    claude_tested: bool = false
+    weather: bool = false
+    city: str = ""
+    lat: f64 = 0.0
+    lon: f64 = 0.0
+    public_ip: bool = false
+}
+
+fn of(c: pulse.config.Config) -> Kept {
+    Kept { devices: c.devices.clone(), ai: c.ai, codex: c.codex, claude: c.claude, claude_tested: c.claude_tested, weather: c.weather, city: c.city.clone(), lat: c.lat, lon: c.lon, public_ip: c.public_ip }
+}
+
+fn give(k: Kept, mut c: pulse.config.Config) {
+    c.devices = k.devices.clone()
+    c.ai = k.ai
+    c.codex = k.codex
+    c.claude = k.claude
+    c.claude_tested = k.claude_tested
+    c.weather = k.weather
+    c.city = k.city.clone()
+    c.lat = k.lat
+    c.lon = k.lon
+    c.public_ip = k.public_ip
+}
+
+/// The settings without anything that belongs in the encrypted file.
+pub fn bare(c: pulse.config.Config) -> pulse.config.Config {
+    let out = c.clone()
+    give(Kept {}, mut out)
+    out.nas = ""
+    out
+}
+
+fn take(at: u64, len: u32) -> Vec<u8> needs { Seal } {
+    let out: Vec<u8> = Vec.filled(len.to_u64(), 0u8)
+    if at != 0u64 && len > 0u32 { Seal.copy(mut out, at, len.to_u64()) }
+    if at != 0u64 { let _ = Seal.free(at) }
+    out
+}
+
+fn sealed(text: str) -> Option<Vec<u8>> needs { Seal } {
+    let rule: u64 = 0u64
+    if Seal.describe(pulse.win.wide("LOCAL=user"), 0u32, mut rule) != 0i32 { return .None }
+    let data = std.bytes.of_str(text)
+    let at: u64 = 0u64
+    let n: u32 = 0u32
+    // NCRYPT_SILENT_FLAG: Windows must never ask a question here.
+    let state = Seal.protect(rule, 0x40u32, data, data.len().to_u32(), 0u64, 0u64, mut at, mut n)
+    let _ = Seal.close(rule)
+    if state != 0i32 { return .None }
+    .Some(take(at, n))
+}
+
+fn opened(data: Vec<u8>) -> Option<str> needs { Seal } {
+    let at: u64 = 0u64
+    let n: u32 = 0u32
+    if data.is_empty() || Seal.open(0u64, 0x40u32, data, data.len().to_u32(), 0u64, 0u64, mut at, mut n) != 0i32 { return .None }
+    .Some(std.text.from_utf8_lossy(take(at, n)))
+}
+
+@derive(Copy, Eq, Show) pub enum Found { Read, Missing, Broken }
+
+/// Fills in the connections. A file that cannot be opened leaves everything off.
+pub fn load(dir: str, mut c: pulse.config.Config) -> Found needs { std.sys.Fs, Seal } {
+    let path = "$dir\\$FILE"
+    if !(std.sys.Fs.exists(path) ?? false) { return .Missing }
+    let k = try {
+        if std.sys.Fs.stat(path)?.len > LIMIT { Option<Kept>.None }
+        else { match opened(std.sys.Fs.read(path)?) { .Some(text) => Option<Kept>.Some(std.json.decode<Kept>(text)?), .None => Option<Kept>.None } }
+    } catch { std.sys.IoError { .. } => Option<Kept>.None, std.json.Bad { .. } => Option<Kept>.None }
+    let ok = k is .Some(_)
+    give(k ?? Kept {}, mut c)
+    c = pulse.config.Config.cleaned(c.clone())
+    if ok { .Read } else { .Broken }
+}
+
+/// Text that changes when a connection changes, to save the file only then.
+pub fn mark(c: pulse.config.Config) -> str { std.json.encode(of(c)) }
+
+pub fn save(dir: str, c: pulse.config.Config) -> bool needs { std.sys.Fs, Seal } {
+    let .Some(data) = sealed(mark(c)) else { return false }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        // No older copy stays behind: a removed device should be gone.
+        std.sys.Fs.write_atomic("$dir\\$FILE", data)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+test "the open settings hold no connection" {
+    let c = pulse.config.Config { nas: "a@b", devices: [pulse.remote.Device { host: "nas", user: "me" }], codex: true, city: "X", lat: 3.0, public_ip: true, theme: 5u64 }
+    let out = bare(c)
+    assert out.devices.is_empty() && out.nas.is_empty() && !out.codex && out.city.is_empty() && out.lat == 0.0 && !out.public_ip && out.theme == 5u64
+    give(of(c), mut out)
+    assert out.devices == c.devices && out.codex && out.city == "X" && out.public_ip
+    assert mark(c) != mark(bare(c))
+}

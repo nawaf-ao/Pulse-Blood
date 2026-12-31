@@ -1,0 +1,353 @@
+/// The settings window. Everything changes at once on the real board, so no separate preview is needed.
+/// A setting that has no effect on the current look is left out; its value is kept.
+namespace pulse.center
+
+pub const W: f32 = 560.0
+pub const H: f32 = 760.0
+const WIDE: f32 = 508.0
+
+fn ink(rgb: u32) -> ui.Color { pulse.art.hex(rgb, 1.0) }
+
+fn heading(mut v: ui.View<pulse.Msg>, key: str, text: str) {
+    let st = v.style(ui.Style { color: .Some(ink(0xD17A7Eu32)), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }, pad: ui.Insets { top: 12.0 } })
+    v.text(key, text, st)
+}
+
+fn hint(mut v: ui.View<pulse.Msg>, key: str, text: str) {
+    let st = v.style(ui.Style { color: .Some(ink(0xB98E91u32)), font: ui.Font { size_pt: 12.0 } })
+    v.text_box(key, text, .Fixed { pt: WIDE }, .Hug, st)
+}
+
+fn set(what: pulse.Number, n: u64) -> pulse.Msg { pulse.Msg.Set { what: what, n: n.to_i64() } }
+
+/// An ordinary button.
+pub fn press(mut v: ui.View<pulse.Msg>, key: str, label: str, move msg: pulse.Msg) {
+    ui.kit.button(mut v, key, label, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, msg)
+}
+
+/// A switch in the quiet reds of this window; the toolkit's own one is always bright. The whole row reacts.
+fn turn(mut v: ui.View<pulse.Msg>, key: str, label: str, on: bool, move msg: pulse.Msg) {
+    let row = v.style(ui.Style { bg: .Some(ink(0x0B0708u32)), hover_bg: .Some(ink(0x160C0Eu32)), pressed_bg: .Some(ink(0x241316u32)), color: .Some(ink(0xF5E8E8u32)), radius: 7.0, pad: ui.Insets { left: 16.0, top: 7.0, right: 60.0, bottom: 7.0 }, font: ui.Font { size_pt: 13.0 } })
+    let knob = v.style(ui.Style { bg: .Some(ink(if on { 0xF5E8E8u32 } else { 0x9A7679u32 })), radius: 7.0 })
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 } }) { mut v =>
+        v.button_box("b", label, .Fill, .Fixed { pt: 32.0 }, row, msg)
+        v.describe_switch(on)
+        // The ring that shows where the keyboard is goes around the track.
+        let track = v.style(ui.Style { bg: .Some(ink(if on { 0x8A2631u32 } else { 0x2C1A1Du32 })), radius: 10.0, focus_for: v.last_id() })
+        v.row("side", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, pad: ui.Insets { left: 0.0, top: 6.0, right: 10.0, bottom: 6.0 } }) { mut v =>
+            v.rect("gap", ui.Box { w: .Fill, h: .Fixed { pt: 20.0 } })
+            v.stack("sw", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 20.0 } }) { mut v =>
+                v.rect("track", ui.Box { style: track, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 20.0 } })
+                v.col("at", ui.Box { pad: ui.Insets { left: if on { 23.0 } else { 3.0 }, top: 3.0, right: 0.0, bottom: 0.0 } }) { mut v => v.rect("knob", ui.Box { style: knob, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) }
+            }
+        }
+    }
+}
+
+/// One of a few buttons, lit when chosen.
+fn pick(mut v: ui.View<pulse.Msg>, key: str, label: str, on: bool, move msg: pulse.Msg) {
+    let st = v.style(ui.Style { bg: .Some(ink(if on { 0x6B1822u32 } else { 0x1F0F12u32 })), hover_bg: .Some(ink(if on { 0x7A1F2Au32 } else { 0x35161Bu32 })), color: .Some(ink(if on { 0xFFFFFFu32 } else { 0xDCC6C6u32 })), radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD, align: .Center } })
+    v.button_box(key, label, .Hug, .Fixed { pt: 31.0 }, st, msg)
+}
+
+/// Named choices, four in a row. `none` shows no choice as chosen.
+fn choice(mut v: ui.View<pulse.Msg>, key: str, names: Vec<str>, chosen: i64, what: pulse.Number, from: i64) {
+    let on = v.style(ui.Style { bg: .Some(ink(0x6B1822u32)), color: .Some(ink(0xFFFFFFu32)), radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD, align: .Center } })
+    let off = v.style(ui.Style { bg: .Some(ink(0x1F0F12u32)), hover_bg: .Some(ink(0x35161Bu32)), color: .Some(ink(0xDCC6C6u32)), radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font { size_pt: 13.0, align: .Center } })
+    let many = if names.len() == 3u64 || names.len() == 5u64 || names.len() == 6u64 || names.len() == 9u64 { 3u64 } else { 4u64 }
+    let wide = (WIDE - 6.0 * (many - 1u64).to_f32()) / many.to_f32()
+    v.col(key, ui.Box { gap: 6.0 }) { mut v =>
+        let i: u64 = 0u64
+        while i < names.len() {
+            v.row_ix(i, ui.Box { gap: 6.0 }) { mut v =>
+                for j in i..std.num.min(i + many, names.len()) {
+                    let n = from + j.to_i64()
+                    v.button_box("b$j", names[j], .Fixed { pt: wide }, .Fixed { pt: 31.0 }, if n == chosen { on } else { off }, pulse.Msg.Set { what: what, n: n })
+                }
+            }
+            i += many
+        }
+    }
+}
+
+fn slide(mut v: ui.View<pulse.Msg>, key: str, label: str, value: u64, low: u64, high: u64, step: u64, unit: str, what: pulse.Number) {
+    let name = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 13.0 } })
+    let side = v.style(ui.Style { color: .Some(ink(0xB98E91u32)), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD, align: .Right } })
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("n", label, .Fixed { pt: 190.0 }, .Hug, name)
+        ui.kit.slider(mut v, "s", label, value.to_f32(), ui.kit.SliderSpec { min: low.to_f32(), max: high.to_f32(), step: step.to_f32(), width: 230.0 }, .Dark) { x => pulse.Msg.Set { what: what, n: (x + 0.5).to_i64() } }
+        v.text_box("v", if value == 0u64 && low > 0u64 { "Off" } else { "$value$unit" }, .Fixed { pt: 60.0 }, .Hug, side)
+    }
+}
+
+fn flip(mut v: ui.View<pulse.Msg>, key: str, label: str, on: bool, what: pulse.Setting) { turn(mut v, key, label, on, pulse.Msg.Flip { what: what }) }
+
+fn themes(follow: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if follow { out.push("Follow board") }
+    for i in 0u64..pulse.art.THEMES { out.push(pulse.art.Theme.at(i).label()) }
+    out
+}
+
+fn designs() -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0u64..6u64 { out.push(pulse.art.Design.at(i).label()) }
+    out
+}
+
+fn look(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    heading(mut v, "h1", "Theme for all cards")
+    choice(mut v, "theme", themes(false), c.theme.to_i64(), .Theme, 0i64)
+    flip(mut v, "keep", "Keep individual card themes when this changes", c.keep_looks, .Keep)
+    press(mut v, "match", "Match all cards to this theme", pulse.Msg.MatchAll)
+    if c.theme_of() is .Glass { slide(mut v, "glass", "Glass transparency", c.glass, 0u64, 100u64, 5u64, "%", .Glass) }
+    if c.uses(.Onyx) || c.uses(.Afterglow) { flip(mut v, "oled", "OLED: true black and a one-pixel shift", c.oled, .Oled) }
+    heading(mut v, "h2", "Meters")
+    choice(mut v, "design", designs(), c.design.to_i64(), .Design, 0i64)
+    hint(mut v, "d", "This sets all meters. One card can differ: see Cards.")
+    heading(mut v, "h3", "Accent color")
+    choice(mut v, "tint", ["Theme", "Blue", "Violet", "Green", "Amber", "Pink", "Sky"], c.tint.to_i64(), .Tint, 0i64)
+    heading(mut v, "h4", "Finish")
+    slide(mut v, "opacity", "Card background", c.opacity, 20u64, 100u64, 5u64, "%", .Opacity)
+    choice(mut v, "corners", ["Theme's corners", "Round", "Square"], c.corners.to_i64(), .Corners, 0i64)
+    choice(mut v, "face", ["Segoe", "Bahnschrift", "Fixed width"], c.face.to_i64(), .Face, 0i64)
+    flip(mut v, "heat", "Colored outline at 75% and 90%", c.heat, .Heat)
+    flip(mut v, "dim", "Dim the board after 45 seconds without the pointer", c.dim, .Dim)
+    if !c.saver { flip(mut v, "smooth", "Smooth moving charts (uses more power)", c.smooth, .Smooth) }
+}
+
+fn layout(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    flip(mut v, "board", "Show the cards on the desktop", c.board, .Board)
+    heading(mut v, "h1", "Arrangement")
+    flip(mut v, "free", "Move cards independently", c.free, .Free)
+    if c.free { hint(mut v, "f", "Drag any card. Ctrl and the wheel over a card changes only that card's size.") }
+    else {
+        choice(mut v, "layout", ["Classic", "Bento", "Dock", "Focus"], c.layout.to_i64(), .Layout, 0i64)
+        hint(mut v, "l", ["All cards in one column.", "Two columns on a wide screen. Each card can be a normal, large or small tile: see Cards.", "One line of small tiles that wraps at the edge of the screen.", "CPU, RAM, GPU and VRAM on one panel."][c.layout])
+        hint(mut v, "o", "Hold Shift and drag a card onto another one to change their order. Alt and a click on a meter opens its last minute in place.")
+    }
+    if c.free || c.layout != 3u64 { slide(mut v, "gap", if c.free { "Snapping distance" } else { "Space between cards" }, c.gap, 4u64, 32u64, 2u64, " pt", .Gap) }
+    slide(mut v, "scale", "Size", c.scale, 50u64, 200u64, 5u64, "%", .Scale)
+    flip(mut v, "snap", if c.free { "Snap to other cards and the screen" } else { "Snap to the edges of the screen" }, c.snap, .Snap)
+    heading(mut v, "h2", "Window")
+    flip(mut v, "top", "Keep above other windows", c.topmost, .Topmost)
+    flip(mut v, "lock", "Lock the position", c.locked, .Locked)
+    flip(mut v, "through", "Let clicks pass through (use the tray icon to undo)", c.click_through, .Through)
+    press(mut v, "reset", "Reset positions, sizes and order", pulse.Msg.ResetPlaces)
+}
+
+fn cards(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let card = s.picked()
+    let own = s.cfg.look(card)
+    let name = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 17.0, face: ui.FACE_SEMIBOLD }, pad: ui.Insets { top: 6.0 } })
+    v.text("name", s.cfg.title(card), name)
+    choice(mut v, "theme", themes(true), own.theme, .CardTheme, -1i64)
+    if s.cfg.theme_for(card) is .Glass {
+        turn(mut v, "follow", "Follow the board's transparency", own.glass < 0i64, pulse.Msg.Set { what: .CardGlass, n: if own.glass < 0i64 { s.cfg.glass.to_i64() } else { -1i64 } })
+        if own.glass >= 0i64 { slide(mut v, "glass", "This card's transparency", own.glass.to_u64(), 0u64, 100u64, 5u64, "%", .CardGlass) }
+    }
+    if card.is_meter() || card is .Plans { choice(mut v, "design", designs(), if own.design < 0i64 { s.cfg.design.to_i64() } else { own.design }, .CardDesign, 0i64) }
+    slide(mut v, "opacity", "Whole card opacity", own.opacity, 20u64, 100u64, 5u64, "%", .CardOpacity)
+    if s.cfg.free { slide(mut v, "scale", "This card's size", own.scale, 50u64, 200u64, 5u64, "%", .CardScale) }
+    else if s.cfg.layout == 1u64 { choice(mut v, "size", ["Normal tile", "Large tile", "Small tile"], own.size.to_i64(), .CardSize, 0i64) }
+    if card is .Top { choice(mut v, "sort", ["By CPU", "By memory", "By GPU", "By data moved"], s.cfg.rank.to_i64(), .Rank, 0i64) }
+    if card is .Clock { flip(mut v, "clock", "12-hour clock", s.cfg.twelve_hour, .Twelve) }
+    heading(mut v, "h", "All cards")
+    for i in 0u64..pulse.config.CARDS {
+        let one = s.cfg.cards()[i]
+        if !s.cfg.offers(one) { continue }
+        v.row_ix(i, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("s", ui.Box { w: .Fixed { pt: 270.0 } }) { mut v => turn(mut v, "on", s.cfg.title(one), s.cfg.shows(one), pulse.Msg.Toggle { card: one }) }
+            press(mut v, "up", "Up", pulse.Msg.Shift { card: one, later: false })
+            press(mut v, "down", "Down", pulse.Msg.Shift { card: one, later: true })
+            press(mut v, "edit", if one == card { "Editing" } else { "Edit" }, set(.Pick, pulse.card_number(one)))
+        }
+    }
+}
+
+fn alerts(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    flip(mut v, "alerts", "Show Windows notifications", c.alerts, .Alerts)
+    if c.alerts {
+        heading(mut v, "h1", "Two minutes at or above")
+        slide(mut v, "cpu", "CPU", c.cpu_limit, 45u64, 100u64, 5u64, "%", .CpuLimit)
+        slide(mut v, "ram", "Memory", c.ram_limit, 45u64, 100u64, 1u64, "%", .RamLimit)
+        slide(mut v, "vram", "Video memory", c.vram_limit, 45u64, 100u64, 5u64, "%", .VramLimit)
+        hint(mut v, "z", "All the way to the left switches one off.")
+        heading(mut v, "h2", "Plan limits")
+        choice(mut v, "plan", ["Off", "80, 95 and 100%", "95 and 100%"], c.plan_alert.to_i64(), .PlanAlert, 0i64)
+        heading(mut v, "h3", "Also tell me about")
+        flip(mut v, "net", "No network for 30 seconds", c.net_alert, .NetAlert)
+        flip(mut v, "drive", "A drive with less than 5 GB left", c.drive_alert, .DriveAlert)
+        flip(mut v, "disk", "Disk health and heat", c.disk_alert, .DiskAlert)
+        hint(mut v, "nas", "Each remote device has its own switch in Connections.")
+        heading(mut v, "h4", "When")
+        slide(mut v, "space", "Time between two", c.spacing, 10u64, 300u64, 10u64, " s", .Spacing)
+        flip(mut v, "quiet", "Wait while a game or full-screen program runs", c.quiet, .Quiet)
+        press(mut v, "snooze", if c.snooze_until > s.now.unix { "Snoozed for ${pulse.slow.until(c.snooze_until, s.now.unix)} - end now" } else { "Snooze for one hour" }, pulse.Msg.Snooze)
+        press(mut v, "test", "Send a test notification", pulse.Msg.TestNote)
+    }
+}
+
+fn data(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    heading(mut v, "h2", "Network")
+    flip(mut v, "bits", "Speeds in bits, like providers write them", c.bits, .Bits)
+    adapter(mut v, "Follow Windows", "", c.adapter)
+    for name in s.adapters { adapter(mut v, name, name, c.adapter) }
+    heading(mut v, "h3", "Remember between starts")
+    flip(mut v, "history", "One-minute averages for a day, and plan readings for a week", c.keep_history, .KeepHistory)
+    flip(mut v, "traffic", "Traffic of today and this month", c.keep_traffic, .KeepTraffic)
+    hint(mut v, "local", "Both stay in the Pulse Blood folder on this PC.")
+}
+
+fn told(mut v: ui.View<pulse.Msg>, key: str, text: str) {
+    if text.is_empty() { return }
+    let st = v.style(ui.Style { color: .Some(ink(0xE6BDBDu32)), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
+    v.text_box(key, text, .Fixed { pt: WIDE }, .Hug, st)
+}
+
+/// One connection: a switch, what it does, a test that works also while it is off, and what the test found.
+fn connection(mut v: ui.View<pulse.Msg>, s: pulse.State, what: u64, label: str, note: str, on: bool) {
+    v.row("c$what", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.col("s", ui.Box { w: .Fixed { pt: 430.0 } }) { mut v => turn(mut v, "on", label, on, pulse.Msg.Allow { what: what }) }
+        press(mut v, "test", if s.testing[what] { "Testing…" } else { "Test" }, pulse.Msg.Test { what: what })
+    }
+    hint(mut v, "n$what", note)
+    told(mut v, "t$what", s.told[what])
+}
+
+fn entry(mut v: ui.View<pulse.Msg>, field: u64, label: str, text: str) {
+    let name = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 13.0 } })
+    v.row("f$field", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("n", label, .Fixed { pt: 170.0 }, .Hug, name)
+        v.field("t", label, text, ui.FieldSpec { w: .Fixed { pt: 328.0 } }) { move t => pulse.Msg.DevText { field: field, text: t } }
+    }
+}
+
+fn devices(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let d = s.draft
+    let names: Vec<str> = []
+    for i in 0u64..pulse.remote.SLOTS {
+        let one = s.cfg.device(i)
+        names.push("${s.cfg.title(pulse.config.device_card(i))} · ${if one.host.is_empty() { "Empty" } else if one.on { "On" } else { "Paused" }}")
+    }
+    choice(mut v, "slots", names, s.slot.to_i64(), .Device, 0i64)
+    flip(mut v, "on", "Read this device and show its card", d.on, .DevOn)
+    entry(mut v, 0u64, "Name (optional)", d.name)
+    entry(mut v, 1u64, "Host or IP address", d.host)
+    entry(mut v, 2u64, "Username", d.user)
+    entry(mut v, 3u64, "SSH port", s.port)
+    choice(mut v, "system", ["Automatic", "Linux, NAS, Pi", "macOS", "Windows"], d.system.to_i64(), .DevSystem, 0i64)
+    entry(mut v, 4u64, "Main volume", d.first)
+    entry(mut v, 5u64, "Second volume (optional)", d.second)
+    hint(mut v, "paths", if d.system == pulse.remote.WINDOWS { "Use / for the system drive, or a drive letter such as C: or D:." } else if d.system == pulse.remote.AUTO { "Use / for the main volume. For Windows drive letters choose Windows above." } else { "Use exact mount points such as / or /volume1. Subfolders show no capacity." })
+    choice(mut v, "view", ["Overview", "Storage"], if d.storage { 1i64 } else { 0i64 }, .DevView, 0i64)
+    hint(mut v, "views", if d.storage { "Shows how full the volumes are and the CPU temperature." } else { "Shows CPU, memory and the main volume." })
+    let every = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 13.0 } })
+    v.text("every", "Ask every", every)
+    v.row("rate", ui.Box { gap: 6.0 }) { mut v =>
+        for n in [15u64, 30u64] { pick(mut v, "r$n", "$n seconds", d.seconds == n, set(.DevEvery, n)) }
+    }
+    flip(mut v, "alert", "Tell me after two failed checks", d.alerts, .DevAlert)
+    v.row("act", ui.Box { gap: 8.0 }) { mut v =>
+        press(mut v, "save", "Save this device", pulse.Msg.DevSave)
+        press(mut v, "test", if s.testing[s.slot] { "Testing…" } else { "Test" }, pulse.Msg.Test { what: s.slot })
+        if !s.cfg.device(s.slot).host.is_empty() { press(mut v, "forget", "Forget it", pulse.Msg.DevForget) }
+    }
+    told(mut v, "said", s.told[s.slot])
+    hint(mut v, "trust", "Connect once with Windows' own ssh first, so the device's key is trusted. Use a read-only account and your default SSH key. Never type a password or a key here.")
+}
+
+fn connections(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    if s.locked_out { told(mut v, "locked", "The saved connections could not be opened, so all of them are off. Changing one replaces the unreadable file.") }
+    hint(mut v, "intro", "Everything here is off until you turn it on. It is kept encrypted for your Windows account and never goes into a shared layout.")
+    heading(mut v, "h1", "Computers and NAS")
+    devices(mut v, s)
+    heading(mut v, "h2", "Local AI")
+    connection(mut v, s, pulse.jobs.T_AI, "Ollama models on this PC", "Asks Ollama which models are loaded. The graphics card is read without it.", c.ai)
+    heading(mut v, "h3", "Plan usage")
+    connection(mut v, s, pulse.jobs.T_CODEX, "ChatGPT, through the Codex client", "Reads your limits with the client you are signed in to.", c.codex)
+    connection(mut v, s, pulse.jobs.T_CLAUDE, "Claude, through Claude Code", "Runs /usage, which costs nothing. It is tested before it turns on, because an old client could use a model turn. If one ever does, the checks stop.", c.claude)
+    flip(mut v, "private", "Hide plan usage and stop asking", c.plan_private, .PlanPrivate)
+    heading(mut v, "h4", "Clock and network")
+    connection(mut v, s, pulse.jobs.T_WEATHER, "Weather on the clock", if c.city.is_empty() { "Forecasts come from Open-Meteo. Without a city, ipwho.is guesses it from your internet address." } else { "Forecasts for ${c.city} come from Open-Meteo." }, c.weather)
+    v.row("find", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("city", "City", s.city_text, ui.FieldSpec { w: .Fixed { pt: 300.0 } }) { move t => pulse.Msg.CityText { text: t } }
+        press(mut v, "go", if s.searching { "Searching…" } else { "Find city" }, pulse.Msg.FindCity)
+        if !c.city.is_empty() { press(mut v, "auto", "Guess it", pulse.Msg.AutoCity) }
+    }
+    for i in 0u64..s.cities.len() {
+        if s.cities[i].name.is_empty() { hint(mut v, "none", "Nothing was found.") } else { press(mut v, "city$i", s.cities[i].name, pulse.Msg.TakeCity { i: i }) }
+    }
+    connection(mut v, s, pulse.jobs.T_ADDRESS, "Public IP address", "Asks ipify and shows it on the Network card. A VPN changes the answer.", c.public_ip)
+}
+
+fn adapter(mut v: ui.View<pulse.Msg>, label: str, name: str, chosen: str) {
+    turn(mut v, "a-$label", label, name == chosen, pulse.Msg.Adapter { name: name.clone() })
+}
+
+fn program(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let c = s.cfg
+    heading(mut v, "h1", "Profile")
+    v.row("profiles", ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0u64..pulse.config.PROFILES.len() { pick(mut v, "p$i", pulse.config.PROFILES[i], c.profile == i, pulse.Msg.Profile { n: i }) }
+    }
+    hint(mut v, "ph", "Each profile keeps its own look, cards and places. Personal settings are shared.")
+    v.row("share", ui.Box { gap: 8.0 }) { mut v =>
+        press(mut v, "out", "Save this layout…", pulse.Msg.Export)
+        press(mut v, "in", "Open a layout…", pulse.Msg.Import)
+    }
+    if !s.said.is_empty() { hint(mut v, "said", s.said) }
+    heading(mut v, "h2", "Icons beside the clock")
+    turn(mut v, "one", "Only the drop: a click on it opens the overview", c.tray_one, pulse.Msg.Flip { what: .TrayOne })
+    if !c.tray_one {
+        flip(mut v, "t1", "CPU", c.tray_cpu, .TrayCpu)
+        flip(mut v, "t2", "Memory", c.tray_ram, .TrayRam)
+        flip(mut v, "t3", "Network", c.tray_net, .TrayNet)
+        flip(mut v, "t4", "GPU", c.tray_gpu, .TrayGpu)
+        flip(mut v, "t5", "Video memory", c.tray_vram, .TrayVram)
+        flip(mut v, "t6", "Drives", c.tray_drives, .TrayDrives)
+        if c.tray_cpu || c.tray_ram || c.tray_net || c.tray_gpu || c.tray_vram || c.tray_drives { flip(mut v, "t7", "Keep the red drop beside them", c.tray_drop, .TrayDrop) }
+        hint(mut v, "th", "Click an icon for its details, right-click it for the menu. Windows may put new icons behind the small arrow; drag them out to keep them in sight.")
+    }
+    heading(mut v, "h3", "Program")
+    flip(mut v, "saver", "Power saver: slower GPU, process and sensor readings", c.saver, .Saver)
+    flip(mut v, "game", "Fewer readings while a full-screen game runs", c.game, .Game)
+    turn(mut v, "start", "Start when I sign in to Windows", s.at_sign_in, pulse.Msg.AtSignIn { on: !s.at_sign_in })
+    press(mut v, "quit", "Close Pulse Blood", pulse.Msg.Quit)
+    heading(mut v, "h5", "Downloads")
+    press(mut v, "release", "Check a downloaded release…", pulse.Msg.PickRelease)
+    hint(mut v, "rh", if s.checked.is_empty() { "You run Pulse Blood ${pulse.release.VERSION}. Choose SHA256SUMS first and then the file you downloaded. Nothing is downloaded, opened or installed." } else { s.checked })
+    heading(mut v, "h4", "Problems (times are UTC)")
+    if s.logged.is_empty() { hint(mut v, "fine", "Nothing has failed.") }
+    if !s.logged.is_empty() { press(mut v, "log", "Open the error log", pulse.Msg.OpenLog) }
+    let from = s.logged.len() - std.num.min(s.logged.len(), 12u64)
+    for i in from..s.logged.len() { hint(mut v, "e$i", s.logged[s.logged.len() - 1u64 - (i - from)]) }
+}
+
+pub fn draw(mut v: ui.View<pulse.Msg>, s: pulse.State) {
+    let page = v.style(ui.Style { bg: .Some(ink(0x0B0708u32)) })
+    let title = v.style(ui.Style { color: .Some(ink(0xF5E8E8u32)), font: ui.Font { size_pt: 22.0, face: ui.FACE_SEMIBOLD } })
+    let inner = v.style(ui.Style { pad: ui.Insets { left: 26.0, top: 6.0, right: 20.0, bottom: 24.0 } })
+    v.col("page", ui.Box { style: page, w: .Fill, h: .Fill }) { mut v =>
+        v.col("top", ui.Box { gap: 10.0, pad: ui.Insets { left: 26.0, top: 16.0, right: 20.0, bottom: 6.0 } }) { mut v =>
+            v.text("title", "Pulse Blood", title)
+            ui.kit.tabs(mut v, "tabs", ["Look", "Layout", "Cards", "Alerts", "Data", "Connections", "Program"], s.tab, .Underline, .Dark) { i => set(.Tab, i) }
+        }
+        v.scroll("body${s.tab}", ui.Box { style: inner, w: .Fill, h: .Fill, gap: 9.0 }) { mut v =>
+            match s.tab {
+                0u64 => look(mut v, s)
+                1u64 => layout(mut v, s)
+                2u64 => cards(mut v, s)
+                3u64 => alerts(mut v, s)
+                4u64 => data(mut v, s)
+                5u64 => connections(mut v, s)
+                _ => program(mut v, s)
+            }
+        }
+    }
+}

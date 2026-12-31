@@ -1,0 +1,763 @@
+/// Everything a release needs besides the program itself, also written in Blood:
+///
+///   make icon  <out.ico>                                        the drop, in seven sizes
+///   make stamp <program.exe> <drop.ico> <version>               icon and version inside the program
+///   make shot  <window title> <out.png>                         a picture of one window
+///   make film  <window title> <out.gif> <frames>                a short moving picture of it
+///   make card  <board.png> <out.png>                            the picture on a near-black ground
+///   make tray  <icons> <out.png> <out.gif>                      the tray meters; the program writes them with --icons <file>
+///   make poster <width> <height> <board.png or -> <out.png>     masthead and social preview
+///   make pack  <tree> <program.exe> <version> <out folder>      Setup, Portable, Source and SHA256SUMS
+///   make scan  <folder> <file with one private word per line>   looks for words that must not be published
+///
+/// Pictures are taken from `--demo`, which shows invented readings only.
+namespace make
+
+extern service Win {
+    fn begin(@ptr file: [u16], clear: i32) -> u64 = "BeginUpdateResourceW"
+    fn update(h: u64, kind: u64, name: u64, language: u16, @ptr data: [u8], size: u32) -> i32 = "UpdateResourceW"
+    fn end(h: u64, discard: i32) -> i32 = "EndUpdateResourceW"
+    fn find(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn rect(window: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect"
+    fn print(window: u64, dc: u64, flags: u32) -> i32 = "PrintWindow"
+    fn dc(window: u64) -> u64 = "GetDC"
+    fn free_dc(window: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn memory_dc(dc: u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(dc: u64, w: i32, h: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(dc: u64, o: u64) -> u64 = "SelectObject"
+    fn bits(dc: u64, bitmap: u64, first: u32, lines: u32, @ptr mut out: [u8], @ptr mut info: [u32], usage: u32) -> i32 = "GetDIBits"
+    fn drop(o: u64) -> i32 = "DeleteObject"
+    fn drop_dc(dc: u64) -> i32 = "DeleteDC"
+    fn sharp(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn sleep(ms: u32) = "Sleep"
+    fn alloc(flags: u32, size: u64) -> u64 = "LocalAlloc"
+    fn free(at: u64) -> u64 = "LocalFree"
+    fn put(to: u64, @ptr from: [u8], size: u64) = "RtlMoveMemory"
+    fn get(@ptr mut to: [u8], from: u64, size: u64) = "RtlMoveMemory"
+    fn start(mut token: u64, @ptr input: [u32], output: u64) -> i32 = "GdiplusStartup"
+    fn stop(token: u64) = "GdiplusShutdown"
+    fn blank(w: i32, h: i32, stride: i32, format: i32, pixels: u64, mut image: u64) -> i32 = "GdipCreateBitmapFromScan0"
+    fn canvas(image: u64, mut g: u64) -> i32 = "GdipGetImageGraphicsContext"
+    fn free_canvas(g: u64) -> i32 = "GdipDeleteGraphics"
+    fn free_image(image: u64) -> i32 = "GdipDisposeImage"
+    fn hint(g: u64, mode: i32) -> i32 = "GdipSetTextRenderingHint"
+    fn family(@ptr name: [u16], all: u64, mut f: u64) -> i32 = "GdipCreateFontFamilyFromName"
+    fn free_family(f: u64) -> i32 = "GdipDeleteFontFamily"
+    fn font(family: u64, size: f32, style: i32, unit: i32, mut f: u64) -> i32 = "GdipCreateFont"
+    fn free_font(f: u64) -> i32 = "GdipDeleteFont"
+    fn brush(argb: u32, mut b: u64) -> i32 = "GdipCreateSolidFill"
+    fn free_brush(b: u64) -> i32 = "GdipDeleteBrush"
+    fn text(g: u64, @ptr text: [u16], length: i32, font: u64, @ptr r: [f32], format: u64, brush: u64) -> i32 = "GdipDrawString"
+    fn format(flags: i32, language: u16, mut f: u64) -> i32 = "GdipCreateStringFormat"
+    fn align(f: u64, how: i32) -> i32 = "GdipSetStringFormatAlign"
+    fn free_format(f: u64) -> i32 = "GdipDeleteStringFormat"
+}
+
+fn wide(s: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in s.chars() { let v: u32 = c; if v < 0x10000u32 { out.push(v.to_u16()) } }
+    out.push(0u16)
+    out
+}
+
+fn u16le(mut out: Vec<u8>, n: u64) { out.push((n % 256u64).to_u8()); out.push((n / 256u64 % 256u64).to_u8()) }
+fn u32le(mut out: Vec<u8>, n: u64) { u16le(mut out, n % 65536u64); u16le(mut out, n / 65536u64) }
+fn at16(b: [u8], i: u64) -> u64 { b[i].to_u64() + 256u64 * b[i + 1u64].to_u64() }
+fn at32(b: [u8], i: u64) -> u64 { at16(b, i) + 65536u64 * at16(b, i + 2u64) }
+
+// ---- pixels
+
+fn channel(rgb: u32, i: u32) -> f32 { ((rgb >> (16u32 - 8u32 * i)) & 0xFFu32).to_f32() }
+
+/// Lays a color over one pixel.
+fn dab(mut p: image.Image, x: i64, y: i64, rgb: u32, a: f32) {
+    if a <= 0.0 || x < 0i64 || y < 0i64 || x >= p.w.to_i64() || y >= p.h.to_i64() { return }
+    let i = 4u64 * (y.to_u64() * p.w.to_u64() + x.to_u64())
+    let k = std.num.min(a, 1.0)
+    let under = p.pixels[i + 3u64].to_f32() / 255.0
+    let all = k + under * (1.0 - k)
+    for c in 0u32..3u32 {
+        let old = p.pixels[i + c.to_u64()].to_f32()
+        p.pixels[i + c.to_u64()] = std.num.clamp((channel(rgb, c) * k + old * under * (1.0 - k)) / all + 0.5, 0.0, 255.0).to_u8()
+    }
+    p.pixels[i + 3u64] = std.num.clamp(all * 255.0 + 0.5, 0.0, 255.0).to_u8()
+}
+
+fn empty(w: u32, h: u32) -> image.Image { image.Image { w: w, h: h, pixels: Vec.filled(4u64 * w.to_u64() * h.to_u64(), 0u8) } }
+
+fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let out: u32 = 0u32
+    for i in 0u32..3u32 { out = out * 256u32 + (channel(a, i) + (channel(b, i) - channel(a, i)) * std.num.clamp(t, 0.0, 1.0) + 0.5).to_u32() }
+    out
+}
+
+/// Whether a point of the unit square lies inside the drop.
+fn inside(x: f32, y: f32) -> bool {
+    let cy: f32 = 0.63
+    let r: f32 = 0.335
+    let top: f32 = 0.03
+    let dx = x - 0.5
+    if y >= cy { return dx * dx + (y - cy) * (y - cy) <= r * r }
+    if y < top { return false }
+    let u = (cy - y) / (cy - top)
+    std.num.max(dx, -dx) <= r * std.f32.pow(1.0 - u * u, 1.32)
+}
+
+/// How far a point is from a line between two others.
+fn away(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let t = std.num.clamp(((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)), 0.0, 1.0)
+    let dx = x - ax - t * (bx - ax)
+    let dy = y - ay - t * (by - ay)
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// The drop with a pulse line through it.
+fn drop(mut p: image.Image, left: f32, top: f32, size: f32) {
+    let line: [f32; 14] = [0.19f32, 0.65, 0.36, 0.65, 0.43, 0.50, 0.52, 0.82, 0.60, 0.58, 0.65, 0.65, 0.81, 0.65]
+    let half = std.num.max(0.026, 0.75 / size)
+    let n = size.to_i64() + 2i64
+    for j in 0i64..n {
+        for i in 0i64..n {
+            let red: f32 = 0.0
+            let white: f32 = 0.0
+            for s in 0u32..16u32 {
+                let x = (i.to_f32() + ((s % 4u32).to_f32() + 0.5) / 4.0) / size
+                let y = (j.to_f32() + ((s / 4u32).to_f32() + 0.5) / 4.0) / size
+                if !inside(x, y) { continue }
+                red += 0.0625
+                for k in 0u64..6u64 { if away(x, y, line[2u64 * k], line[2u64 * k + 1u64], line[2u64 * k + 2u64], line[2u64 * k + 3u64]) <= half { white += 0.0625; break } }
+            }
+            let y = j.to_f32() / size
+            let x = i.to_f32() / size
+            // Lighter at the upper left, almost black at the lower right.
+            let tone = mix(0xFF5A62u32, 0x7A0C18u32, 0.15 + 0.95 * (y - 0.2) + 0.45 * (x - 0.4))
+            dab(mut p, left.to_i64() + i, top.to_i64() + j, tone, red)
+            dab(mut p, left.to_i64() + i, top.to_i64() + j, 0xFFF4F2u32, white)
+        }
+    }
+}
+
+/// Near-black, with a faint red glow.
+fn ground(w: u32, h: u32) -> image.Image {
+    let p = empty(w, h)
+    for y in 0u32..h { for x in 0u32..w {
+        let i = 4u64 * (y.to_u64() * w.to_u64() + x.to_u64())
+        let t = y.to_f32() / h.to_f32()
+        let glow = std.num.max(0.0, 1.0 - 1.6 * std.f32.sqrt((x.to_f32() / w.to_f32() - 0.25) * (x.to_f32() / w.to_f32() - 0.25) + (t - 0.1) * (t - 0.1)))
+        let c = mix(mix(0x100809u32, 0x070404u32, t), 0x3A0C13u32, 0.35 * glow)
+        for k in 0u32..3u32 { p.pixels[i + k.to_u64()] = channel(c, k).to_u8() }
+        p.pixels[i + 3u64] = 255u8
+    } }
+    p
+}
+
+/// Draws a picture, scaled by averaging. Pure black is the open space between the cards and lets the ground through.
+fn place(mut p: image.Image, from: image.Image, left: f32, top: f32, k: f32) {
+    let w = (from.w.to_f32() * k).to_i64()
+    let h = (from.h.to_f32() * k).to_i64()
+    let n: i64 = if k < 0.99 { 3i64 } else { 1i64 }
+    for y in 0i64..h { for x in 0i64..w {
+        let sum: [f32; 3] = [0.0f32, 0.0, 0.0]
+        let part: f32 = 0.0
+        for s in 0i64..n * n {
+            let sx = std.num.min(((x.to_f32() + ((s % n).to_f32() + 0.5) / n.to_f32()) / k).to_u64(), from.w.to_u64() - 1u64)
+            let sy = std.num.min(((y.to_f32() + ((s / n).to_f32() + 0.5) / n.to_f32()) / k).to_u64(), from.h.to_u64() - 1u64)
+            let i = 4u64 * (sy * from.w.to_u64() + sx)
+            if from.pixels[i] == 0u8 && from.pixels[i + 1u64] == 0u8 && from.pixels[i + 2u64] == 0u8 { continue }
+            part += 1.0
+            for c in 0u64..3u64 { sum[c] += from.pixels[i + c].to_f32() }
+        }
+        if part <= 0.0 { continue }
+        let rgb = ((sum[0u64] / part).to_u32() << 16u32) + ((sum[1u64] / part).to_u32() << 8u32) + (sum[2u64] / part).to_u32()
+        dab(mut p, left.to_i64() + x, top.to_i64() + y, rgb, part / (n * n).to_f32())
+    } }
+}
+
+struct Words { text: str, size: f32, rgb: u32, x: f32, y: f32, w: f32, bold: bool = false, center: bool = false }
+
+/// Writes with the Windows text engine onto the picture.
+fn write(mut p: image.Image, words: Vec<Words>) needs { Win } {
+    let size = p.pixels.len()
+    let mem = Win.alloc(0u32, size)
+    if mem == 0u64 { return }
+    defer { let _ = Win.free(mem) }
+    swap_colors(mut p.pixels)
+    Win.put(mem, p.pixels, size)
+    let token: u64 = 0u64
+    let input: [u32; 6] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    if Win.start(mut token, input, 0u64) == 0i32 {
+        let img: u64 = 0u64
+        let g: u64 = 0u64
+        if Win.blank(p.w.to_i32(), p.h.to_i32(), (4u32 * p.w).to_i32(), 0x26200Ai32, mem, mut img) == 0i32 {
+            let _ = Win.canvas(img, mut g)
+            let _ = Win.hint(g, 3i32)
+            for one in words {
+                let f: u64 = 0u64
+                let font: u64 = 0u64
+                let b: u64 = 0u64
+                let how: u64 = 0u64
+                let _ = Win.family(wide(if one.bold { "Segoe UI Semibold" } else { "Segoe UI" }), 0u64, mut f)
+                let _ = Win.font(f, one.size, 0i32, 2i32, mut font)
+                let _ = Win.brush(0xFF000000u32 + one.rgb, mut b)
+                let _ = Win.format(0i32, 0u16, mut how)
+                if one.center { let _ = Win.align(how, 1i32) }
+                let r: [f32; 4] = [one.x, one.y, one.w, one.size * 6.0]
+                let _ = Win.text(g, wide(one.text), -1i32, font, r, how, b)
+                let _ = Win.free_format(how)
+                let _ = Win.free_brush(b)
+                let _ = Win.free_font(font)
+                let _ = Win.free_family(f)
+            }
+            let _ = Win.free_canvas(g)
+            let _ = Win.free_image(img)
+        }
+        Win.stop(token)
+    }
+    Win.get(mut p.pixels, mem, size)
+    swap_colors(mut p.pixels)
+}
+
+/// Windows keeps blue first.
+fn swap_colors(mut b: Vec<u8>) { let i: u64 = 0u64; while i + 3u64 < b.len() { b.swap(i, i + 2u64); i += 4u64 } }
+
+fn picture(title: str) -> Option<image.Image> needs { Win } {
+    let w = Win.find(0u64, wide(title))
+    let r: [i32; 4] = [0i32; 4]
+    if w == 0u64 || Win.rect(w, mut r) == 0i32 { return .None }
+    let wide = r[2u64] - r[0u64]
+    let high = r[3u64] - r[1u64]
+    if wide <= 0i32 || high <= 0i32 { return .None }
+    let screen = Win.dc(0u64)
+    let dc = Win.memory_dc(screen)
+    let bmp = Win.bitmap(screen, wide, high)
+    let old = Win.select(dc, bmp)
+    let _ = Win.print(w, dc, 2u32)
+    let _ = Win.select(dc, old)
+    let p = empty(wide.to_u32(), high.to_u32())
+    let info: [u32; 12] = [40u32, wide.to_u32(), 4294967295u32 - high.to_u32() + 1u32, 0x200001u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let _ = Win.bits(dc, bmp, 0u32, high.to_u32(), mut p.pixels, mut info, 0u32)
+    let _ = Win.drop(bmp)
+    let _ = Win.drop_dc(dc)
+    let _ = Win.free_dc(0u64, screen)
+    swap_colors(mut p.pixels)
+    let i: u64 = 3u64
+    while i < p.pixels.len() { p.pixels[i] = 255u8; i += 4u64 }
+    .Some(p)
+}
+
+// ---- a moving picture
+
+/// The 255 most used colors of the first frame, in steps of 8. The last number is "unchanged".
+struct Palette { rgb: Vec<u32> = [], near: Vec<i32> = [] }
+
+fn bin(p: image.Image, i: u64) -> u64 { (p.pixels[i].to_u64() / 8u64) * 1024u64 + (p.pixels[i + 1u64].to_u64() / 8u64) * 32u64 + p.pixels[i + 2u64].to_u64() / 8u64 }
+
+fn palette(frames: Vec<image.Image>) -> Palette {
+    let count: Vec<u64> = Vec.filled(32768u64, 0u64)
+    let sums: Vec<u64> = Vec.filled(98304u64, 0u64)
+    for f in frames {
+        let i: u64 = 0u64
+        while i < f.pixels.len() {
+            let b = bin(f, i)
+            count[b] += 1u64
+            for c in 0u64..3u64 { sums[3u64 * b + c] += f.pixels[i + c].to_u64() }
+            i += 4u64
+        }
+    }
+    let out = Palette { near: Vec.filled(32768u64, -1i32) }
+    for _ in 0u64..255u64 {
+        let best: u64 = 0u64
+        let score: u64 = 0u64
+        for b in 0u64..32768u64 {
+            if count[b] <= score { continue }
+            best = b
+            score = count[b]
+        }
+        if score == 0u64 { break }
+        let n = count[best]
+        out.rgb.push((((sums[3u64 * best] / n) << 16u64) + ((sums[3u64 * best + 1u64] / n) << 8u64) + sums[3u64 * best + 2u64] / n).to_u32())
+        count[best] = 0u64
+        // Close neighbours count less from here on, so rare but different colors get a place too.
+        for d in 0u64..27u64 {
+            let r = (best / 1024u64).to_i64() + (d % 3u64).to_i64() - 1i64
+            let g = (best / 32u64 % 32u64).to_i64() + (d / 3u64 % 3u64).to_i64() - 1i64
+            let b = (best % 32u64).to_i64() + (d / 9u64).to_i64() - 1i64
+            if r < 0i64 || g < 0i64 || b < 0i64 || r > 31i64 || g > 31i64 || b > 31i64 { continue }
+            let at = (r * 1024i64 + g * 32i64 + b).to_u64()
+            count[at] = count[at] / 6u64
+        }
+    }
+    out
+}
+
+fn index(mut m: Palette, f: image.Image, i: u64) -> u8 {
+    let b = bin(f, i)
+    if m.near[b] >= 0i32 { return m.near[b].to_u8() }
+    let best: u64 = 0u64
+    let least: i64 = 0x7fffffffi64
+    for k in 0u64..m.rgb.len() {
+        let c = m.rgb[k].to_i64()
+        let dr = c / 65536i64 - f.pixels[i].to_i64()
+        let dg = c / 256i64 % 256i64 - f.pixels[i + 1u64].to_i64()
+        let db = c % 256i64 - f.pixels[i + 2u64].to_i64()
+        let d = 3i64 * dr * dr + 4i64 * dg * dg + 2i64 * db * db
+        if d < least { least = d; best = k }
+    }
+    m.near[b] = best.to_i32()
+    best.to_u8()
+}
+
+/// GIF's own compression, 8 bits to start with.
+fn squeeze(data: Vec<u8>) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    let acc: u64 = 0u64
+    let used: u64 = 0u64
+    let width: u64 = 9u64
+    let next: u64 = 258u64
+    // One slot for each known string and following byte.
+    let table: Vec<u16> = Vec.filled(4096u64 * 256u64, 0u16)
+    let marks: Vec<u64> = []
+    let emit = 256u64
+    acc = acc | (emit << used); used += width
+    let current = data[0u64].to_u64()
+    for i in 1u64..data.len() + 1u64 {
+        let last = i == data.len()
+        let b = if last { 0u64 } else { data[i].to_u64() }
+        let slot = current * 256u64 + b
+        if !last && table[slot] != 0u16 { current = table[slot].to_u64(); continue }
+        acc = acc | (current << used); used += width
+        while used >= 8u64 { bytes.push((acc % 256u64).to_u8()); acc = acc >> 8u64; used -= 8u64 }
+        if last { break }
+        if next < 4096u64 {
+            table[slot] = next.to_u16()
+            marks.push(slot)
+            if next == (1u64 << width) && width < 12u64 { width += 1u64 }
+            next += 1u64
+        } else {
+            acc = acc | (256u64 << used); used += width
+            while used >= 8u64 { bytes.push((acc % 256u64).to_u8()); acc = acc >> 8u64; used -= 8u64 }
+            for m in marks { table[m] = 0u16 }
+            marks = []
+            next = 258u64
+            width = 9u64
+        }
+        current = b
+    }
+    acc = acc | (257u64 << used); used += width
+    while used > 0u64 { bytes.push((acc % 256u64).to_u8()); acc = acc >> 8u64; used = if used > 8u64 { used - 8u64 } else { 0u64 } }
+    let out: Vec<u8> = [8u8]
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let n = std.num.min(bytes.len() - i, 255u64)
+        out.push(n.to_u8())
+        for j in i..i + n { out.push(bytes[j]) }
+        i += n
+    }
+    out.push(0u8)
+    out
+}
+
+fn film(frames: Vec<image.Image>, hundredths: u64) -> Vec<u8> {
+    let w = frames[0u64].w.to_u64()
+    let h = frames[0u64].h.to_u64()
+    let m = palette(frames)
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str("GIF89a") { out.push(b) }
+    u16le(mut out, w); u16le(mut out, h)
+    for b in [0xF7u8, 0, 0] { out.push(b) }
+    for k in 0u64..256u64 { let c = if k < m.rgb.len() { m.rgb[k] } else { 0u32 }; out.push(((c >> 16u32) & 255u32).to_u8()); out.push(((c >> 8u32) & 255u32).to_u8()); out.push((c & 255u32).to_u8()) }
+    for b in [0x21u8, 0xFF, 11] { out.push(b) }
+    for b in std.bytes.of_str("NETSCAPE2.0") { out.push(b) }
+    for b in [3u8, 1, 0, 0, 0] { out.push(b) }
+    let before: Vec<u8> = []
+    for f in frames {
+        if f.w.to_u64() != w || f.h.to_u64() != h { continue }
+        let now: Vec<u8> = []
+        let i: u64 = 0u64
+        while i < f.pixels.len() { now.push(index(mut m, f, i)); i += 4u64 }
+        let data = now.clone()
+        if !before.is_empty() { for k in 0u64..data.len() { if data[k] == before[k] { data[k] = 255u8 } } }
+        for b in [0x21u8, 0xF9, 4, 5] { out.push(b) }
+        u16le(mut out, hundredths)
+        for b in [255u8, 0, 0x2C, 0, 0, 0, 0] { out.push(b) }
+        u16le(mut out, w); u16le(mut out, h)
+        out.push(0u8)
+        for b in squeeze(data) { out.push(b) }
+        before = now
+    }
+    out.push(0x3Bu8)
+    out
+}
+
+// ---- the program file
+
+/// One text of the version block: name, value, both ending in zero and filled up to four bytes.
+fn line(name: str, value: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let v = wide(value)
+    u16le(mut out, 0u64); u16le(mut out, v.len()); u16le(mut out, 1u64)
+    for c in wide(name) { u16le(mut out, c.to_u64()) }
+    even(mut out)
+    for c in v { u16le(mut out, c.to_u64()) }
+    sized(mut out)
+    out
+}
+
+fn even(mut out: Vec<u8>) { while out.len() % 4u64 != 0u64 { out.push(0u8) } }
+fn sized(mut out: Vec<u8>) { let n = out.len(); out[0u64] = (n % 256u64).to_u8(); out[1u64] = (n / 256u64).to_u8() }
+
+fn group(name: str, kind: u64, parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    u16le(mut out, 0u64); u16le(mut out, 0u64); u16le(mut out, kind)
+    for c in wide(name) { u16le(mut out, c.to_u64()) }
+    even(mut out)
+    for p in parts { even(mut out); for b in p { out.push(b) } }
+    sized(mut out)
+    out
+}
+
+fn numbers(version: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for part in version.split("-")[0u64].split(".") { let n: u64 = 0u64; for b in std.bytes.of_str(part) { if b >= 48u8 && b <= 57u8 { n = 10u64 * n + (b - 48u8).to_u64() } }; out.push(n) }
+    while out.len() < 4u64 { out.push(0u64) }
+    out
+}
+
+fn version_block(version: str) -> Vec<u8> {
+    let texts = group("StringTable", 1u64, [])
+    let table = group("040904B0", 1u64, [
+        line("CompanyName", "Pulse Blood contributors"), line("FileDescription", "Pulse Blood"), line("FileVersion", version), line("InternalName", "PulseBlood")
+        line("LegalCopyright", "MIT License"), line("OriginalFilename", "PulseBlood.exe"), line("ProductName", "Pulse Blood"), line("ProductVersion", version)
+    ])
+    let _ = texts
+    let strings = group("StringFileInfo", 1u64, [table])
+    let lang: Vec<u8> = []
+    u16le(mut lang, 0u64); u16le(mut lang, 4u64); u16le(mut lang, 0u64)
+    for c in wide("Translation") { u16le(mut lang, c.to_u64()) }
+    even(mut lang)
+    u16le(mut lang, 0x409u64); u16le(mut lang, 1200u64)
+    sized(mut lang)
+    let info = group("VarFileInfo", 1u64, [lang])
+    let n = numbers(version)
+    let out: Vec<u8> = []
+    u16le(mut out, 0u64); u16le(mut out, 52u64); u16le(mut out, 0u64)
+    for c in wide("VS_VERSION_INFO") { u16le(mut out, c.to_u64()) }
+    even(mut out)
+    u32le(mut out, 0xFEEF04BDu64); u32le(mut out, 0x10000u64)
+    for _ in 0u64..2u64 { u32le(mut out, n[0u64] * 65536u64 + n[1u64]); u32le(mut out, n[2u64] * 65536u64 + n[3u64]) }
+    // A pre-release, for Windows, a program.
+    u32le(mut out, 0x3Fu64); u32le(mut out, if version.contains("-") { 2u64 } else { 0u64 }); u32le(mut out, 0x40004u64); u32le(mut out, 1u64)
+    for _ in 0u64..3u64 { u32le(mut out, 0u64) }
+    for part in [strings, info] { even(mut out); for b in part { out.push(b) } }
+    sized(mut out)
+    out
+}
+
+fn icon() -> Vec<u8> fails { image.Error } {
+    let sizes = [16u32, 24, 32, 48, 64, 128, 256]
+    let out: Vec<u8> = []
+    u16le(mut out, 0u64); u16le(mut out, 1u64); u16le(mut out, sizes.len)
+    let parts: Vec<Vec<u8>> = []
+    let at = 6u64 + 16u64 * 7u64
+    for s in sizes {
+        let p = empty(s, s)
+        drop(mut p, 0.0, 0.0, s.to_f32())
+        let png = image.png_encode(p)?
+        out.push((s % 256u32).to_u8()); out.push((s % 256u32).to_u8()); out.push(0u8); out.push(0u8)
+        u16le(mut out, 1u64); u16le(mut out, 32u64); u32le(mut out, png.len()); u32le(mut out, at)
+        at += png.len()
+        parts.push(png)
+    }
+    for p in parts { for b in p { out.push(b) } }
+    out
+}
+
+fn stamp(exe: str, ico: Vec<u8>, version: str) -> bool needs { Win } {
+    let h = Win.begin(wide(exe), 0i32)
+    if h == 0u64 { return false }
+    let ok = true
+    let n = at16(ico, 4u64)
+    let table: Vec<u8> = []
+    u16le(mut table, 0u64); u16le(mut table, 1u64); u16le(mut table, n)
+    for i in 0u64..n {
+        let e = 6u64 + 16u64 * i
+        let size = at32(ico, e + 8u64)
+        let from = at32(ico, e + 12u64)
+        let one: Vec<u8> = []
+        for k in from..from + size { one.push(ico[k]) }
+        if Win.update(h, 3u64, i + 1u64, 0x409u16, one, size.to_u32()) == 0i32 { ok = false }
+        for k in e..e + 12u64 { table.push(ico[k]) }
+        u16le(mut table, i + 1u64)
+    }
+    if Win.update(h, 14u64, 1u64, 0x409u16, table, table.len().to_u32()) == 0i32 { ok = false }
+    let v = version_block(version)
+    if Win.update(h, 16u64, 1u64, 0x409u16, v, v.len().to_u32()) == 0i32 { ok = false }
+    Win.end(h, if ok { 0i32 } else { 1i32 }) != 0i32 && ok
+}
+
+// ---- packages
+
+/// All files below a folder, in order, without build results, Git's own data or links.
+fn files(root: str, below: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(if below.is_empty() { root } else { "$root/$below" })? {
+        let path = if below.is_empty() { e.name.clone() } else { "$below/${e.name}" }
+        match e.kind {
+            .Dir => if e.name != ".git" && e.name != ".blood" && e.name != "build" { for f in files(root, path)? { out.push(f.clone()) } }
+            .File => out.push(path.clone())
+            _ => { }
+        }
+    }
+    out.sort()
+    out
+}
+
+fn hex(b: [u8]) -> str {
+    let out: Vec<u8> = []
+    let d = std.bytes.of_str("0123456789abcdef")
+    for x in b { out.push(d[(x / 16u8).to_u64()]); out.push(d[(x % 16u8).to_u64()]) }
+    std.sys.decode_utf8_lossy(out)
+}
+
+/// The papers that go with the portable program.
+fn beside(f: str) -> bool {
+    for one in ["README.md", "GUIDE.md", "BENCHMARKS.md", "PRIVACY.md", "CHANGELOG.md", "LICENSE", "NOTICES.md", "SECURITY.md"] { if f == one { return true } }
+    f.starts_with("licenses/") || f.starts_with("media/")
+}
+
+fn pack(tree: str, exe: str, version: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error } {
+    std.sys.Fs.make_dir_all(to)?
+    let program = std.sys.Fs.read(exe)?
+    // Windows does not have this file by itself. A program that asks for it would not start on a clean PC.
+    if has(program, std.bytes.of_str("vcruntime140"), 1u64) { say("Stopped: this program needs VCRUNTIME140.dll. See libs in package.blood."); fail std.sys.IoError { kind: .NotFound, path: "VCRUNTIME140.dll" } }
+    let base = "PulseBlood-$version"
+    let portable = zip.Archive.new()
+    portable.put("$base/PulseBlood.exe", program, .Deflated)?
+    for f in files(tree, "")? { if beside(f) { portable.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? } }
+    let source = zip.Archive.new()
+    for f in files(tree, "")? { source.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? }
+    std.sys.Fs.write("$to/$base-Setup.exe", program)?
+    std.sys.Fs.write("$to/$base-Portable.zip", portable.to_bytes())?
+    std.sys.Fs.write("$to/$base-Source.zip", source.to_bytes())?
+    let sums = ""
+    for name in ["Portable.zip", "Setup.exe", "Source.zip"] {
+        let bytes = std.sys.Fs.read("$to/$base-$name")?
+        let sum = std.crypto.sha256(bytes)
+        sums = "$sums${hex(sum)}  $base-$name\n"
+        say("$base-$name  ${bytes.len() / 1024u64} KB")
+    }
+    std.sys.write_text("$to/SHA256SUMS", sums)?
+}
+
+fn has(b: [u8], word: [u8], step: u64) -> bool {
+    let n = word.len
+    if n == 0u64 || b.len < n * step { return false }
+    let i: u64 = 0u64
+    while i + n * step <= b.len {
+        let k: u64 = 0u64
+        while k < n && low(b[i + k * step]) == word[k] && (step == 1u64 || b[i + k * step + 1u64] == 0u8) { k += 1u64 }
+        if k == n { return true }
+        i += 1u64
+    }
+    false
+}
+
+fn low(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+/// Looks for each private word in every file, as plain text and as Windows text. The words themselves are never printed.
+fn scan(folder: str, words: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let hits: u64 = 0u64
+    let n: u64 = 0u64
+    for f in files(folder, "")? {
+        let b = std.sys.Fs.read("$folder/$f")?
+        n += 1u64
+        let i: u64 = 0u64
+        for w in words.split("\n") {
+            i += 1u64
+            let word: Vec<u8> = []
+            for c in std.bytes.of_str(w.trim()) { word.push(low(c)) }
+            if word.len() > 2u64 && (has(b, word, 1u64) || has(b, word, 2u64)) { say("word $i is in $f"); hits += 1u64 }
+        }
+    }
+    say("$n files, $hits hits")
+    hits
+}
+
+fn poster(w: u32, h: u32, board: Option<image.Image>) -> image.Image needs { Win } {
+    let p = ground(w, h)
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    let k = std.num.min(fw / 1280.0, fh / (if board is .Some(_) { 640.0 } else { 360.0 }))
+    let left = 84.0 * k
+    let top = if board is .Some(_) { fh * 0.24 } else { fh * 0.30 }
+    if board is .Some(b) {
+        let s = fh * 0.86 / b.h.to_f32()
+        if b.w.to_f32() * s > fw * 0.46 { s = fw * 0.46 / b.w.to_f32() }
+        place(mut p, b, fw - b.w.to_f32() * s - 60.0 * k, (fh - b.h.to_f32() * s) / 2.0 + 10.0 * k, s)
+    }
+    drop(mut p, left - 8.0 * k, top, 132.0 * k)
+    let x = if board is .Some(_) { left - 10.0 * k } else { left + 146.0 * k }
+    let y = if board is .Some(_) { top + 146.0 * k } else { top + 4.0 * k }
+    write(mut p, [
+        Words { text: "Pulse Blood", size: 74.0 * k, rgb: 0xF5E8E8u32, x: x, y: y, w: fw, bold: true }
+        Words { text: if board is .Some(_) { "A real Windows program,\nrewritten in Blood" } else { "A real Windows program, rewritten in Blood" }, size: 25.0 * k, rgb: 0xDCC6C6u32, x: x + 4.0 * k, y: y + 98.0 * k, w: fw }
+        Words { text: "A test of the language, with benchmarks", size: 21.0 * k, rgb: 0xD17A7Eu32, x: x + 4.0 * k, y: y + (if board is .Some(_) { 178.0 } else { 138.0 }) * k, w: fw, bold: true }
+    ])
+    p
+}
+
+// ---- the tray meters
+
+fn panel(mut p: image.Image, x: f32, y: f32, w: f32, h: f32, r: f32, rgb: u32, a: f32) {
+    for j in 0i64..h.to_i64() { for i in 0i64..w.to_i64() {
+        let dx = std.num.max(std.num.max(r - i.to_f32() - 0.5, i.to_f32() + 0.5 - (w - r)), 0.0)
+        let dy = std.num.max(std.num.max(r - j.to_f32() - 0.5, j.to_f32() + 0.5 - (h - r)), 0.0)
+        let part = if r <= 0.0 { 1.0 } else { std.num.clamp(r + 0.5 - std.f32.sqrt(dx * dx + dy * dy), 0.0, 1.0) }
+        if part > 0.0 { dab(mut p, x.to_i64() + i, y.to_i64() + j, rgb, a * part) }
+    } }
+}
+
+/// The mouse pointer, `k` times its usual size.
+fn pointer(mut p: image.Image, x: f32, y: f32, k: f32, rgb: u32) {
+    let at: [f32; 14] = [0.0f32, 0.0, 0.0, 17.0, 4.0, 13.2, 6.8, 19.6, 9.6, 18.4, 6.9, 12.2, 12.2, 12.2]
+    for j in 0i64..(21.0 * k).to_i64() { for i in 0i64..(14.0 * k).to_i64() {
+        let part: f32 = 0.0
+        for s in 0u32..9u32 {
+            let px = (i.to_f32() + ((s % 3u32).to_f32() + 0.5) / 3.0) / k
+            let py = (j.to_f32() + ((s / 3u32).to_f32() + 0.5) / 3.0) / k
+            let hit = false
+            for a in 0u64..7u64 {
+                let b = (a + 1u64) % 7u64
+                let (ax, ay, bx, by) = (at[2u64 * a], at[2u64 * a + 1u64], at[2u64 * b], at[2u64 * b + 1u64])
+                if (ay > py) != (by > py) && px < (bx - ax) * (py - ay) / (by - ay) + ax { hit = !hit }
+            }
+            if hit { part += 1.0 / 9.0 }
+        }
+        if part > 0.0 { dab(mut p, x.to_i64() + i, y.to_i64() + j, rgb, part) }
+    } }
+}
+
+struct Icon { pixels: Vec<u8>, text: str }
+
+fn icons(data: Vec<u8>) -> Vec<Icon> fails { std.Malformed } {
+    let out: Vec<Icon> = []
+    let at: u64 = 0u64
+    while at + 4097u64 <= data.len() {
+        let n = data[at + 4096u64].to_u64()
+        if at + 4097u64 + n > data.len() { break }
+        let text = std.bytes.Bytes.new()
+        for i in 0u64..n { text.push_byte(data[at + 4097u64 + i]) }
+        out.push(Icon { pixels: data.slice(at, at + 4096u64), text: text.to_str()? })
+        at += 4097u64 + n
+    }
+    out
+}
+
+fn meter_left(i: u64) -> f32 { 172.0 + 92.0 * i.to_f32() }
+
+/// A piece of a taskbar with the program's own icons at twice their size. The pointer visits one after another.
+fn tray(list: Vec<Icon>, second: u64, plain: bool) -> image.Image needs { Win } {
+    let p = ground(1000u32, 250u32)
+    // One plain color for the animation: a GIF has too few dark reds for the glow.
+    if plain { panel(mut p, 0.0, 0.0, 1000.0, 142.0, 0.0, 0x0C0607u32, 1.0) }
+    panel(mut p, 0.0, 142.0, 1000.0, 108.0, 0.0, 0x1A1214u32, 1.0)
+    panel(mut p, 0.0, 142.0, 1000.0, 1.0, 0.0, 0x3A2A2Du32, 1.0)
+    let over = [2u64, 0u64, 3u64][second / 12u64 % 3u64]
+    panel(mut p, meter_left(over) - 14.0, 152.0, 92.0, 88.0, 10.0, 0x3A2C2Fu32, 1.0)
+    drop(mut p, 78.0, 162.0, 68.0)
+    for i in 0u64..6u64 { let icon = list[second * 6u64 + i].pixels.clone(); for y in 0u64..64u64 { for x in 0u64..64u64 {
+        let at = 4u64 * (y / 2u64 * 32u64 + x / 2u64)
+        dab(mut p, meter_left(i).to_i64() + x.to_i64(), 164i64 + y.to_i64(), (icon[at + 2u64].to_u32() << 16u32) + (icon[at + 1u64].to_u32() << 8u32) + icon[at].to_u32(), icon[at + 3u64].to_f32() / 255.0)
+    } } }
+    // The small arrow that opens the hidden icons.
+    for i in 0i64..14i64 { for t in 0i64..4i64 { dab(mut p, 30i64 + i, 202i64 - i + t, 0xF5E8E8u32, 1.0); dab(mut p, 57i64 - i, 202i64 - i + t, 0xF5E8E8u32, 1.0) } }
+    let words = list[second * 6u64 + over].text.clone()
+    let letters: f32 = 0.0
+    for _ in words.chars() { letters += 1.0 }
+    let wide = 40.0 + 13.2 * letters
+    let x = std.num.max(meter_left(over) + 32.0 - wide / 2.0, 24.0)
+    panel(mut p, x - 1.0, 51.0, wide + 2.0, 60.0, 10.0, 0x5A3E42u32, 1.0)
+    panel(mut p, x, 52.0, wide, 58.0, 9.0, 0x160A0Du32, 1.0)
+    write(mut p, [
+        Words { text: words, size: 26.0, rgb: 0xF5E8E8u32, x: x, y: 62.0, w: wide, center: true }
+        Words { text: "10:09", size: 26.0, rgb: 0xF5E8E8u32, x: 820.0, y: 162.0, w: 150.0, center: true }
+        Words { text: "01.01.2027", size: 26.0, rgb: 0xF5E8E8u32, x: 810.0, y: 196.0, w: 170.0, center: true }
+    ])
+    pointer(mut p, meter_left(over) + 38.0, 200.0, 2.1, 0x0B0708u32)
+    pointer(mut p, meter_left(over) + 40.0, 203.0, 1.8, 0xFFFFFFu32)
+    p
+}
+
+fn load(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } { image.decode(std.sys.Fs.read(path)?, image.Caps.default())? }
+
+fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+fn number(s: str) -> u64 { let n: u64 = 0u64; for b in std.bytes.of_str(s) { if b >= 48u8 && b <= 57u8 { n = 10u64 * n + (b - 48u8).to_u64() } }; n }
+
+fn work(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, Win } fails { std.sys.IoError, std.Malformed, image.Error, zip.Error } {
+    let n = args.len
+    let what = if n == 0u64 { "" } else { args[0u64] }
+    if what == "icon" && n == 2u64 { std.sys.Fs.write(args[1u64], icon()?)?; return 0u8 }
+    if what == "stamp" && n == 4u64 { return if stamp(args[1u64], std.sys.Fs.read(args[2u64])?, args[3u64]) { 0u8 } else { 1u8 } }
+    if what == "shot" && n == 3u64 {
+        let .Some(p) = picture(args[1u64]) else { say("no such window"); return 1u8 }
+        std.sys.Fs.write(args[2u64], image.png_encode(p)?)?
+        say("${p.w} x ${p.h}")
+        return 0u8
+    }
+    if what == "film" && n == 4u64 {
+        let frames: Vec<image.Image> = []
+        for _ in 0u64..number(args[3u64]) {
+            let .Some(p) = picture(args[1u64]) else { say("no such window"); return 1u8 }
+            // One plain color: a GIF has too few dark reds for the glow and would show its steps.
+            let g = empty(p.w + 40u32, p.h + 40u32)
+            for i in 0u64..g.pixels.len() / 4u64 { g.pixels[4u64 * i] = 4u8; g.pixels[4u64 * i + 1u64] = 2u8; g.pixels[4u64 * i + 2u64] = 2u8; g.pixels[4u64 * i + 3u64] = 255u8 }
+            place(mut g, p, 20.0, 20.0, 1.0)
+            frames.push(g)
+            Win.sleep(250u32)
+        }
+        let out = film(frames, 25u64)
+        say("${out.len() / 1024u64} KB")
+        std.sys.Fs.write(args[2u64], out)?
+        return 0u8
+    }
+    if what == "card" && n == 3u64 {
+        let b = load(args[1u64])?
+        let g = ground(b.w + 80u32, b.h + 80u32)
+        place(mut g, b, 40.0, 40.0, 1.0)
+        std.sys.Fs.write(args[2u64], image.png_encode(g)?)?
+        return 0u8
+    }
+    if what == "tray" && n == 4u64 {
+        let list = icons(std.sys.Fs.read(args[1u64])?)?
+        if list.len() < 216u64 { say("too few icons"); return 1u8 }
+        std.sys.Fs.write(args[2u64], image.png_encode(tray(list, 5u64, false))?)?
+        let frames: Vec<image.Image> = []
+        for i in 0u64..36u64 { frames.push(tray(list, i, true)) }
+        let out = film(frames, 40u64)
+        say("${out.len() / 1024u64} KB")
+        std.sys.Fs.write(args[3u64], out)?
+        return 0u8
+    }
+    if what == "poster" && n == 5u64 {
+        let b: Option<image.Image> = if args[3u64] == "-" { .None } else { .Some(load(args[3u64])?) }
+        std.sys.Fs.write(args[4u64], image.png_encode(poster(number(args[1u64]).to_u32(), number(args[2u64]).to_u32(), b))?)?
+        return 0u8
+    }
+    if what == "pack" && n == 5u64 { pack(args[1u64], args[2u64], args[3u64], args[4u64])?; return 0u8 }
+    if what == "scan" && n == 3u64 { return if scan(args[1u64], std.sys.Fs.read_text(args[2u64])?)? == 0u64 { 0u8 } else { 1u8 } }
+    say("See the top of tools/release/main.blood for the commands.")
+    2u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { provide { std.Unsafe } { provide { Win } {
+        let _ = Win.sharp(-4i64)
+        try { work(std.os.args())? } catch {
+            std.sys.IoError { path, .. } => { say("file problem: $path"); 1u8 }
+            std.Malformed { .. } => { say("not a text file"); 1u8 }
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { say("picture problem"); 1u8 }
+            _ => { say("archive problem"); 1u8 }
+        }
+    } } }
+}

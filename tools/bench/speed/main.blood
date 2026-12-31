@@ -1,0 +1,121 @@
+namespace mb
+
+fn next(x: u64) -> u64 { (x * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64 }
+
+fn nbody(steps: u64) -> f64 {
+    let px: [f64; 5] = [0.0, 4.84143144246472090, 8.34336671824457987, 12.8943695621391310, 15.3796971148509165]
+    let py: [f64; 5] = [0.0, -1.16032004402742839, 4.12479856412430479, -15.1111514016986312, -25.9193146099879641]
+    let pz: [f64; 5] = [0.0, -0.103622044471123109, -0.403523417114321381, -0.223307578892655734, 0.179258772950371181]
+    let vx: [f64; 5] = [0.0, 0.606326392995832, -1.01077434617879236, 1.08279100644153536, 0.979090732243897976]
+    let vy: [f64; 5] = [0.0, 2.81198684491626016, 1.82566237123041186, 0.868713018169608219, 0.594698998647676060]
+    let vz: [f64; 5] = [0.0, -0.0252183616598876288, 0.00841576137658415351, -0.0108326374013636358, -0.0347559555040781037]
+    let m: [f64; 5] = [39.47841760435743, 0.03769367487038949, 0.011286326131968767, 0.0017237240570597112, 0.0020336868699246304]
+    for _ in 0u64..steps {
+        for i in 0u64..5u64 {
+            for j in i + 1u64..5u64 {
+                let dx = px[i] - px[j]
+                let dy = py[i] - py[j]
+                let dz = pz[i] - pz[j]
+                let d2 = dx * dx + dy * dy + dz * dz
+                let mag = 0.01 / (d2 * std.f64.sqrt(d2))
+                vx[i] -= dx * m[j] * mag; vy[i] -= dy * m[j] * mag; vz[i] -= dz * m[j] * mag
+                vx[j] += dx * m[i] * mag; vy[j] += dy * m[i] * mag; vz[j] += dz * m[i] * mag
+            }
+        }
+        for i in 0u64..5u64 { px[i] += 0.01 * vx[i]; py[i] += 0.01 * vy[i]; pz[i] += 0.01 * vz[i] }
+    }
+    px[0u64] + py[1u64] + pz[2u64]
+}
+
+fn sieve(n: u64) -> u64 {
+    let a = Vec.filled(n + 1u64, 1u8)
+    let i: u64 = 2u64
+    while i * i <= n {
+        if a[i] == 1u8 { let j = i * i; while j <= n { a[j] = 0u8; j += i } }
+        i += 1u64
+    }
+    let c: u64 = 0u64
+    for k in 2u64..n + 1u64 { if a[k] == 1u8 { c += 1u64 } }
+    c
+}
+
+fn matmul(n: u64) -> f64 {
+    let a: Vec<f64> = Vec.filled(n * n, 0.0f64)
+    let b: Vec<f64> = Vec.filled(n * n, 0.0f64)
+    let c: Vec<f64> = Vec.filled(n * n, 0.0f64)
+    for i in 0u64..n * n { a[i] = (i % 7u64).to_f64(); b[i] = (i % 11u64).to_f64() }
+    for i in 0u64..n { for k in 0u64..n { let x = a[i * n + k]; for j in 0u64..n { c[i * n + j] += x * b[k * n + j] } } }
+    c[n + 1u64] + c[n * n - 1u64]
+}
+
+fn sift(mut a: Vec<u64>, start: u64, end: u64) {
+    let root = start
+    while root * 2u64 + 1u64 < end {
+        let child = root * 2u64 + 1u64
+        if child + 1u64 < end && a[child] < a[child + 1u64] { child += 1u64 }
+        if a[root] >= a[child] { return }
+        let t = a[root]; a[root] = a[child]; a[child] = t
+        root = child
+    }
+}
+
+fn heapsort(n: u64) -> u64 {
+    let a: Vec<u64> = Vec.with_capacity(n)
+    let x: u64 = 42u64
+    for _ in 0u64..n { x = next(x); a.push(x) }
+    let s = n / 2u64
+    while s > 0u64 { s -= 1u64; sift(mut a, s, n) }
+    let e = n
+    while e > 1u64 { e -= 1u64; let t = a[0u64]; a[0u64] = a[e]; a[e] = t; sift(mut a, 0u64, e) }
+    a[0u64] + a[n / 2u64] + a[n - 1u64]
+}
+
+struct Node { left: Option<Box<Node>>, right: Option<Box<Node>> }
+
+fn make(d: u64) -> Node { if d == 0u64 { Node { left: .None, right: .None } } else { Node { left: .Some(Box.new(make(d - 1u64))), right: .Some(Box.new(make(d - 1u64))) } } }
+fn count(n: Node) -> u64 {
+    let c: u64 = 1u64
+    if n.left is .Some(l) { c += count(l.view()) }
+    if n.right is .Some(r) { c += count(r.view()) }
+    c
+}
+fn trees(depth: u64, times: u64) -> u64 { let c: u64 = 0u64; for _ in 0u64..times { let t = make(depth); c += count(t) }; c }
+
+fn mapping(n: u64) -> u64 {
+    let m: Map<u64, u64> = Map.new()
+    let x: u64 = 7u64
+    for i in 0u64..n { x = next(x); m.insert(x, i) }
+    let c: u64 = 0u64
+    x = 7u64
+    for _ in 0u64..n * 2u64 { x = next(x); if m.contains(x) { c += 1u64 } }
+    c + m.len()
+}
+
+fn words(n: u64) -> u64 {
+    let text = ""
+    let x: u64 = 3u64
+    for _ in 0u64..n { x = next(x); text.push("w${(x >> 8u64) % 5000u64} ") }
+    let m: Map<str, u64> = Map.new()
+    for w in text.split(" ") { if w.is_empty() { continue }; let c = m.lookup(w) ?? 0u64; m.insert(w.clone(), c + 1u64) }
+    m.len() * 1000000u64 + (m.lookup("w17") ?? 0u64)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let names = ["nbody", "sieve", "matmul", "heapsort", "trees", "map", "words"]
+        for k in 0u64..names.len() {
+            let best: u64 = 0xFFFFFFFFFFFFu64
+            let all: Vec<u64> = []
+            let result = ""
+            for _ in 0u64..7u64 {
+                let t = std.perf.now_ns()
+                result = if k == 0u64 { "${(nbody(2000000u64) * 1000000.0).to_i64()}" } else if k == 1u64 { "${sieve(20000000u64)}" } else if k == 2u64 { "${matmul(500u64).to_i64()}" } else if k == 3u64 { "${heapsort(1000000u64)}" } else if k == 4u64 { "${trees(18u64, 4u64)}" } else if k == 5u64 { "${mapping(1000000u64)}" } else { "${words(1000000u64)}" }
+                all.push(std.perf.now_ns() - t)
+            }
+            all.sort()
+            best = all[0u64]
+            std.sys.Stdio.eprintln("${names[k]} ${best / 1000u64} ${all[3u64] / 1000u64} $result")
+        }
+        0u8
+    }
+}

@@ -1,0 +1,111 @@
+/// Decides when to notify. Each limit level is told once until its window resets, also after a restart.
+namespace pulse.alerts
+
+pub struct Note { title: str = "", text: str = "" }
+
+/// A limit level that was already told.
+@derive(std.Json, Eq) pub struct Told { who: str = "", minutes: u64 = 0u64, reset: u64 = 0u64, level: u64 = 0u64 }
+
+/// The level of a limit. `first` leaves out the early warning at 80%.
+pub fn level_from(used: f64, first: u64) -> u64 { let n = level(used); if n < first { 0u64 } else { n } }
+
+pub fn level(used: f64) -> u64 {
+    if used >= 99.5 { 100u64 } else if used >= 95.0 { 95u64 } else if used >= 80.0 { 80u64 } else { 0u64 }
+}
+
+/// Reset times in the replies move by a few minutes, which is still the same window.
+fn same(a: u64, b: u64) -> bool { a == 0u64 || b == 0u64 || (if a > b { a - b } else { b - a }) < 900u64 }
+
+pub fn limits(mut told: Vec<Told>, who: str, list: Vec<pulse.slow.Quota>, now: u64, first: u64) -> Vec<Note> {
+    let notes: Vec<Note> = []
+    for q in list {
+        if q.reset != 0u64 && q.reset <= now { continue }
+        let at = level_from(q.used, first)
+        let before: u64 = 0u64
+        let keep: Vec<Told> = []
+        for t in told {
+            if t.who == who && t.minutes == q.minutes {
+                if at > 0u64 && same(t.reset, q.reset) { before = std.num.max(before, t.level) }
+            } else { keep.push(t.clone()) }
+        }
+        let highest = std.num.max(before, at)
+        if highest > 0u64 { keep.push(Told { who: who.clone(), minutes: q.minutes, reset: q.reset, level: highest }) }
+        told = keep
+        if at > before {
+            let left = if q.reset > now { " Resets in ${pulse.slow.until(q.reset, now)}." } else { "" }
+            let name = if q.minutes == 10080u64 { "weekly" } else { "${q.minutes / 60u64}-hour" }
+            notes.push(Note { title: "$who $name limit", text: if at == 100u64 { "The limit is reached.$left" } else { "${pulse.readings.whole(q.used)}% is used.$left" } })
+        }
+    }
+    notes
+}
+
+/// Two bad readings in a row are a problem, one good reading ends it.
+@derive(Copy, Eq) pub struct Watch { bad: u64 = 0u64, told: bool = false }
+
+@derive(Copy, Eq, Show) pub enum Change { Nothing, Broke, Recovered }
+
+pub fn Watch.see(mut w: Watch, bad: bool) -> Change {
+    if !bad {
+        let was = w.told
+        w.bad = 0u64
+        w.told = false
+        return if was { .Recovered } else { .Nothing }
+    }
+    w.bad += 1u64
+    if w.bad >= 2u64 && !w.told { w.told = true; return .Broke }
+    .Nothing
+}
+
+/// Something that has to last before it is worth a notification. It is told once, until it ends.
+@derive(Copy, Eq) pub struct Hold { since: u64 = 0u64, told: bool = false }
+
+pub fn Hold.lasts(mut h: Hold, on: bool, seconds: u64, now: u64) -> bool {
+    if !on { h.since = 0u64; h.told = false; return false }
+    if h.since == 0u64 || h.since > now { h.since = now }
+    if h.told || now - h.since < seconds { return false }
+    h.told = true
+    true
+}
+
+test "a high load is told once after two minutes" {
+    let h = Hold {}
+    assert !h.lasts(true, 120u64, 1000u64)
+    assert !h.lasts(true, 120u64, 1119u64)
+    assert h.lasts(true, 120u64, 1120u64)
+    assert !h.lasts(true, 120u64, 2000u64)
+    assert !h.lasts(false, 120u64, 2001u64)
+    assert !h.lasts(true, 120u64, 2002u64)
+    assert h.lasts(true, 120u64, 2122u64)
+}
+
+test "each level is told once per window" {
+    let told: Vec<Told> = []
+    let q = pulse.slow.Quota { minutes: 300u64, used: 81.0, reset: 10000u64 }
+    let first = limits(mut told, "Claude", [q], 100u64, 80u64)
+    assert first.len() == 1u64 && first[0u64].title == "Claude 5-hour limit"
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 85.0, reset: 10060u64, ..q }], 200u64, 80u64).len() == 0u64
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 96.0, ..q }], 300u64, 80u64).len() == 1u64
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 100.0, ..q }], 400u64, 80u64).len() == 1u64
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 100.0, ..q }], 500u64, 80u64).len() == 0u64
+    assert limits(mut told, "ChatGPT", [q], 500u64, 80u64).len() == 1u64
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 82.0, reset: 28000u64, ..q }], 10001u64, 80u64).len() == 1u64
+    assert told.len() == 2u64
+}
+
+test "a fault needs two bad readings" {
+    let w = Watch {}
+    assert w.see(true) == Change.Nothing
+    assert w.see(false) == Change.Nothing
+    assert w.see(true) == Change.Nothing
+    assert w.see(true) == Change.Broke
+    assert w.see(true) == Change.Nothing
+    assert w.see(false) == Change.Recovered
+}
+
+test "the 80 percent warning can be left out" {
+    let told: Vec<Told> = []
+    let q = pulse.slow.Quota { minutes: 300u64, used: 85.0, reset: 9000u64 }
+    assert limits(mut told, "Claude", [q], 1u64, 95u64).is_empty()
+    assert limits(mut told, "Claude", [pulse.slow.Quota { used: 96.0, ..q }], 2u64, 95u64).len() == 1u64
+}

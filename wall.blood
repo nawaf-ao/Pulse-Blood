@@ -1,0 +1,154 @@
+/// The desktop picture, shrunk and softened once, for the Frost and Glass cards. The screen itself is never read.
+namespace pulse.wall
+
+/// GDI+ and GDI. Windows allows these from any thread as long as each picture stays on one thread.
+pub shareable extern service Picture {
+    fn setting(what: u32, size: u32, @ptr mut text: [u16], flags: u32) -> i32 = "SystemParametersInfoW"
+    fn start(mut token: u64, @ptr input: [u32], output: u64) -> i32 = "GdiplusStartup"
+    fn stop(token: u64) = "GdiplusShutdown"
+    fn open(@ptr path: [u16], mut image: u64) -> i32 = "GdipCreateBitmapFromFile"
+    fn width(image: u64, mut n: u32) -> i32 = "GdipGetImageWidth"
+    fn height(image: u64, mut n: u32) -> i32 = "GdipGetImageHeight"
+    fn blank(w: i32, h: i32, stride: i32, format: i32, pixels: u64, mut image: u64) -> i32 = "GdipCreateBitmapFromScan0"
+    fn canvas(image: u64, mut graphics: u64) -> i32 = "GdipGetImageGraphicsContext"
+    fn quality(graphics: u64, mode: i32) -> i32 = "GdipSetInterpolationMode"
+    fn draw(graphics: u64, image: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "GdipDrawImageRectI"
+    fn free_canvas(graphics: u64) -> i32 = "GdipDeleteGraphics"
+    fn free(image: u64) -> i32 = "GdipDisposeImage"
+    fn to_bitmap(image: u64, mut bitmap: u64, back: u32) -> i32 = "GdipCreateHBITMAPFromBitmap"
+    fn screen(window: u64) -> u64 = "GetDC"
+    fn free_screen(window: u64, dc: u64) -> i32 = "ReleaseDC"
+    fn pixels(dc: u64, bitmap: u64, first: u32, lines: u32, @ptr mut out: [u8], @ptr mut info: [u32], usage: u32) -> i32 = "GetDIBits"
+    fn free_bitmap(bitmap: u64) -> i32 = "DeleteObject"
+}
+
+/// Red, green, blue and opacity for every pixel, top row first. Empty when there is no usable picture.
+pub struct Wall { w: u64 = 0u64, h: u64 = 0u64, rgba: Vec<u8> = [], path: str = "" }
+
+pub const LIMIT: u64 = 960u64
+
+/// The file Windows shows on the desktop. Only a local drive path is accepted.
+pub fn path() -> str needs { Picture } {
+    let text: [u16; 1024] = [0u16; 1024]
+    if Picture.setting(115u32, 1024u32, mut text, 0u32) == 0i32 { return "" }
+    let s = narrow(text)
+    if s.len() < 4u64 || std.text.byte(s, 1u64) != 58u8 || std.text.byte(s, 2u64) != 92u8 { return "" }
+    s
+}
+
+/// Text from a NUL-terminated Windows string.
+pub fn narrow(w: [u16]) -> str {
+    let n: u64 = 0u64
+    while n < w.len && w[n] != 0u16 { n += 1u64 }
+    try { std.sys.utf16_slice_to_utf8(w[0u64..n])? } catch { std.sys.Utf16Invalid { .. } => "" }
+}
+
+/// Longest side at most `LIMIT`, same shape.
+pub fn fit(w: u64, h: u64) -> (u64, u64) {
+    let most = std.num.max(w, h)
+    if most <= LIMIT { return (w, h) }
+    (std.num.max(w * LIMIT / most, 1u64), std.num.max(h * LIMIT / most, 1u64))
+}
+
+pub fn load(file: str) -> Wall needs { Picture } {
+    let none = Wall { path: file.clone() }
+    if file.is_empty() { return none }
+    let token: u64 = 0u64
+    let input: [u32; 6] = [1u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    if Picture.start(mut token, input, 0u64) != 0i32 { return none }
+    let out = decode(file)
+    Picture.stop(token)
+    if out.w == 0u64 { return none }
+    out.rgba = soften(out.rgba, out.w, out.h, std.num.max(std.num.max(out.w, out.h) / 105u64, 2u64))
+    out
+}
+
+fn decode(file: str) -> Wall needs { Picture } {
+    let none = Wall {}
+    let image: u64 = 0u64
+    if Picture.open(pulse.win.wide(file), mut image) != 0i32 { return none }
+    defer { let _ = Picture.free(image) }
+    let iw: u32 = 0u32
+    let ih: u32 = 0u32
+    let _ = Picture.width(image, mut iw)
+    let _ = Picture.height(image, mut ih)
+    if iw == 0u32 || ih == 0u32 || iw > 20000u32 || ih > 20000u32 { return none }
+    let (w, h) = fit(iw.to_u64(), ih.to_u64())
+    let small: u64 = 0u64
+    // 0x22009 is 32 bits per pixel without opacity.
+    if Picture.blank(w.to_i32(), h.to_i32(), 0i32, 0x22009i32, 0u64, mut small) != 0i32 { return none }
+    defer { let _ = Picture.free(small) }
+    let g: u64 = 0u64
+    if Picture.canvas(small, mut g) != 0i32 { return none }
+    let _ = Picture.quality(g, 6i32)
+    let drawn = Picture.draw(g, image, 0i32, 0i32, w.to_i32(), h.to_i32())
+    let _ = Picture.free_canvas(g)
+    if drawn != 0i32 { return none }
+    let bitmap: u64 = 0u64
+    if Picture.to_bitmap(small, mut bitmap, 0xFF000000u32) != 0i32 { return none }
+    defer { let _ = Picture.free_bitmap(bitmap) }
+    let bytes: Vec<u8> = Vec.filled(w * h * 4u64, 0u8)
+    // BITMAPINFOHEADER; a negative height means the top row comes first.
+    let info: [u32; 12] = [40u32, w.to_u32(), (0i64 - h.to_i64()).to_i32().cast_unsigned(), 0x200001u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let dc = Picture.screen(0u64)
+    let lines = Picture.pixels(dc, bitmap, 0u32, h.to_u32(), mut bytes, mut info, 0u32)
+    let _ = Picture.free_screen(0u64, dc)
+    if lines.to_i64() != h.to_i64() { return none }
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let blue = bytes[i]
+        bytes[i] = bytes[i + 2u64]
+        bytes[i + 2u64] = blue
+        bytes[i + 3u64] = 255u8
+        i += 4u64
+    }
+    Wall { w: w, h: h, rgba: bytes, path: file.clone() }
+}
+
+/// Three box blurs in each direction, which looks like a real soft-focus lens.
+pub fn soften(rgba: Vec<u8>, w: u64, h: u64, radius: u64) -> Vec<u8> {
+    let a = rgba.clone()
+    for _ in 0u64..3u64 {
+        let b = pass(a, w, h, radius)
+        a = pass(b, h, w, radius)
+    }
+    a
+}
+
+/// One blur along the rows, written turned by 90 degrees so that two passes cover both directions.
+fn pass(src: Vec<u8>, w: u64, h: u64, radius: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(w * h * 4u64, 255u8)
+    let n = 2u64 * radius + 1u64
+    for y in 0u64..h {
+        let row = y * w * 4u64
+        for ch in 0u64..3u64 {
+            let sum = src[row + ch].to_u64() * (radius + 1u64)
+            for x in 1u64..radius + 1u64 { sum += src[row + std.num.min(x, w - 1u64) * 4u64 + ch].to_u64() }
+            for x in 0u64..w {
+                out[(x * h + y) * 4u64 + ch] = (sum / n).to_u8()
+                sum += src[row + std.num.min(x + radius + 1u64, w - 1u64) * 4u64 + ch].to_u64()
+                sum -= src[row + (if x > radius { x - radius } else { 0u64 }) * 4u64 + ch].to_u64()
+            }
+        }
+    }
+    out
+}
+
+test "a picture keeps its shape when it is shrunk" {
+    assert fit(3840u64, 2160u64) == (960u64, 540u64)
+    assert fit(800u64, 600u64) == (800u64, 600u64)
+    assert fit(1000u64, 9000u64) == (106u64, 960u64)
+}
+
+test "blurring softens an edge and keeps flat areas" {
+    let px: Vec<u8> = []
+    for _ in 0u64..12u64 { for x in 0u64..64u64 { let c = if x < 32u64 { 0u8 } else { 200u8 }; px.push(c); px.push(c); px.push(c); px.push(255u8) } }
+    let out = soften(px, 64u64, 12u64, 3u64)
+    assert out.len() == px.len()
+    assert out[0u64] == 0u8 && out[63u64 * 4u64] == 200u8 && out[3u64] == 255u8
+    assert out[32u64 * 4u64] > 40u8 && out[32u64 * 4u64] < 160u8
+}
+
+test "Windows text comes back as it was" {
+    for t in ["C:\\Pictures\\a.png", "\u{635}\u{648}\u{631}", "x\u{1F600}y"] { assert narrow(pulse.win.wide(t)) == t }
+}

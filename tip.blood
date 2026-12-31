@@ -1,0 +1,103 @@
+/// The small text beside the pointer when it rests on a card. It is Windows' own tooltip window, because the board's
+/// window ends at the cards and would cut a text off.
+namespace pulse.tip
+
+pub struct Tip { window: u64 = 0u64, text: u64 = 0u64, shown: bool = false }
+
+/// The most letters a text may have.
+const ROOM: u64 = 1000u64
+
+/// TOOLINFOW as eight-byte words: size and flags, window, number, a rectangle, module, text.
+fn info(t: Tip) -> [u64; 9] {
+    let d: [u64; 9] = [0u64; 9]
+    // The oldest size works with every version of Windows' controls. TTF_TRACK | TTF_ABSOLUTE.
+    d[0u64] = 56u64 | (0xA0u64 << 32u64)
+    d[2u64] = 1u64
+    d[6u64] = t.text
+    d
+}
+
+fn make(mut t: Tip) needs { pulse.win.Win, pulse.win.Work, pulse.tray.Shell } {
+    // The window class comes with this library, and nothing else here loads it.
+    let _ = pulse.win.Win.load_library(pulse.win.wide("comctl32.dll"), 0u64, 0x800u32)
+    t.text = pulse.win.Work.memory(0x40u32, ROOM * 2u64 + 2u64)
+    if t.text == 0u64 { return }
+    // Above everything, never in the taskbar, never active, and the mouse goes through it.
+    t.window = pulse.tray.Shell.create(0x080000A8u32, pulse.win.wide("tooltips_class32"), pulse.win.wide(""), 0x80000003u32, 0i32, 0i32, 0i32, 0i32, 0i64, 0u64, 0u64, 0u64)
+    if t.window == 0u64 { return }
+    let d = info(t)
+    let _ = pulse.tray.Shell.send_info(t.window, 0x432u32, 0u64, mut d)
+    // Colors are blue, green, red here. A width allows more than one line.
+    let _ = pulse.tray.Shell.send(t.window, 0x413u32, 0x0D0A16u64, 0i64)
+    let _ = pulse.tray.Shell.send(t.window, 0x414u32, 0xE8E8F5u64, 0i64)
+    let _ = pulse.tray.Shell.send(t.window, 0x418u32, 0u64, 900i64)
+}
+
+pub fn Tip.show(mut t: Tip, text: str, x: i64, y: i64) needs { pulse.win.Win, pulse.win.Work, pulse.tray.Shell } {
+    if t.window == 0u64 { make(mut t) }
+    if t.window == 0u64 { return }
+    let w = pulse.win.wide(text)
+    if w.len() > ROOM { w = w.slice(0u64, ROOM); w.push(0u16) }
+    pulse.win.Work.put(t.text, w, w.len() * 2u64)
+    let d = info(t)
+    let _ = pulse.tray.Shell.send_info(t.window, 0x439u32, 0u64, mut d)
+    let _ = pulse.tray.Shell.send(t.window, 0x412u32, 0u64, place(x + 14i64, y + 20i64))
+    let _ = pulse.tray.Shell.send_info(t.window, 0x411u32, 1u64, mut d)
+    t.shown = true
+}
+
+pub fn Tip.hide(mut t: Tip) needs { pulse.tray.Shell } {
+    if !t.shown { return }
+    let d = info(t)
+    let _ = pulse.tray.Shell.send_info(t.window, 0x411u32, 0u64, mut d)
+    t.shown = false
+}
+
+pub fn Tip.close(mut t: Tip) needs { pulse.win.Work, pulse.tray.Shell } {
+    if t.window != 0u64 { let _ = pulse.tray.Shell.destroy(t.window) }
+    if t.text != 0u64 { let _ = pulse.win.Work.free(t.text) }
+    t = Tip {}
+}
+
+/// Two screen positions in one number, also left of or above the first screen.
+pub fn place(x: i64, y: i64) -> i64 { ((y & 0xFFFFi64) << 16i64) | (x & 0xFFFFi64) }
+
+fn average(r: pulse.readings.Reading) -> f64 {
+    let sum: f64 = 0.0
+    let n: f64 = 0.0
+    for x in r.hist { if x >= 0.0 { sum += x; n += 1.0 } }
+    if n == 0.0 { -1.0 } else { sum / n }
+}
+
+/// What the text says about a card.
+pub fn words(s: pulse.State, card: pulse.config.Card) -> str {
+    if card.is_meter() {
+        let r = s.meter(card)
+        let mid = average(r)
+        return if mid < 0.0 { "No recent readings" } else { "Last ${r.hist.len()} readings   ·   average ${pulse.readings.whole(mid)}%   ·   peak ${pulse.readings.whole(r.peak())}%" }
+    }
+    let out: Vec<str> = []
+    match card {
+        .Drives => {
+            for i in pulse.cards.drive_order(s.r, s.cfg.pins, false) {
+                let d = s.r.drives[i].clone()
+                if out.len() < 8u64 { out.push("${d.letter}   read ${pulse.readings.speed(d.read, false)}   ·   write ${pulse.readings.speed(d.write, false)}   ·   ${pulse.cards.busy_text(d.busy)}") }
+            }
+        }
+        .Quality => { out.push("One ping to 1.1.1.1 every five seconds."); out.push("Jitter is the average change between two replies."); out.push("Click to compare with your router.") }
+        .Clock => out.push(if s.cfg.weather { "Click for the forecast" } else { "Local time" })
+        _ => { for l in pulse.details.lines(s, card) { if !l.starts_with("# ") && out.len() < 4u64 { out.push(l.trim()) } } }
+    }
+    if card.device() is .Some(n) && s.remotes[n].checked > 0u64 { out.push("Last check ${pulse.cards.clock_at(s.now, s.remotes[n].checked, s.cfg.twelve_hour)}") }
+    std.text.join(out, "\r\n")
+}
+
+test "the text beside the pointer" {
+    let s = pulse.State {}
+    assert words(s, .Cpu) == "No recent readings"
+    s.r.cpu.set(20.0, "")
+    s.r.cpu.set(40.0, "")
+    assert words(s, .Cpu) == "Last 2 readings   ·   average 30%   ·   peak 40%"
+    for card in s.cfg.cards() { assert words(s, card).len() < 1500u64 }
+    assert place(-1i64, 2i64) == 0x2FFFFi64
+}

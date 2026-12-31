@@ -1,0 +1,329 @@
+/// Readings that a worker takes straight from Windows: ping, disk health and running programs.
+namespace pulse.native
+
+const INVALID: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+/// Round trip to 1.1.1.1 in milliseconds, -1 without a reply, -2 when pings are not possible here.
+pub fn ping() -> f64 needs { pulse.win.Work } { echo(0x01010101u32) }
+
+pub fn echo(dest: u32) -> f64 needs { pulse.win.Work } {
+    let h = pulse.win.Work.icmp_open()
+    if h == 0u64 || h == INVALID { return -2.0 }
+    defer { let _ = pulse.win.Work.icmp_close(h) }
+    let data: [u8; 8] = [80u8, 117u8, 108u8, 115u8, 101u8, 32u8, 32u8, 32u8]
+    let reply: [u64; 16] = [0u64; 16]
+    let n = pulse.win.Work.icmp_echo(h, dest, data, 8u16, 0u64, mut reply, 128u32, 1500u32)
+    // ICMP_ECHO_REPLY: address and status in the first eight bytes, round trip in the next four.
+    if n == 0u32 || (reply[0u64] >> 32u64) != 0u64 { return -1.0 }
+    (reply[1u64] & 0xFFFFFFFFu64).to_f64()
+}
+
+/// The router Windows sends internet traffic through, 0 when there is none.
+pub fn router() -> u32 needs { pulse.win.Work } {
+    let row: [u32; 14] = [0u32; 14]
+    if pulse.win.Work.route(0x01010101u32, 0u32, mut row) != 0u32 { 0u32 } else { row[3u64] }
+}
+
+pub fn dotted(a: u32) -> str { "${a & 255u32}.${(a >> 8u32) & 255u32}.${(a >> 16u32) & 255u32}.${a >> 24u32}" }
+
+/// "Average 3 ms, slowest 5 ms, 0 of 5 lost" for a few pings in a row.
+pub fn series(name: str, times: Vec<f64>) -> str {
+    let sum: f64 = 0.0
+    let most: f64 = 0.0
+    let got: f64 = 0.0
+    for t in times { if t >= 0.0 { sum += t; got += 1.0; most = std.num.max(most, t) } }
+    if got == 0.0 { return "$name   no reply to ${times.len()} pings" }
+    "$name   average ${pulse.readings.fixed1(sum / got)} ms   ·   slowest ${pulse.readings.whole(most)} ms   ·   ${times.len() - got.to_u64()} of ${times.len()} lost"
+}
+
+/// Work on the graphics card right now, as process numbers and percentages, from Windows' own engine counters.
+fn engines(only_compute: bool) -> Vec<(u64, f64)> needs { pulse.win.Work, std.sys.Clock } {
+    let out: Vec<(u64, f64)> = []
+    let list: Vec<u16> = Vec.filled(262144u64, 0u16)
+    let size: u32 = 262144u32
+    if pulse.win.Work.expand(0u64, pulse.win.wide(r"\GPU Engine(*)\Utilization Percentage"), mut list, mut size, 0u32) != 0u32 { return out }
+    let query: u64 = 0u64
+    if pulse.win.Work.pdh_open(0u64, 0u64, mut query) != 0u32 { return out }
+    defer { let _ = pulse.win.Work.pdh_close(query) }
+    let found: Vec<(u64, u64)> = []
+    let start: u64 = 0u64
+    for i in 0u64..std.num.min(size.to_u64(), list.len()) {
+        if list[i] != 0u16 { continue }
+        if i == start { break }
+        let path = pulse.wall.narrow(list[start..i + 1u64])
+        start = i + 1u64
+        let small = pulse.parse.lower(path)
+        if only_compute && !small.contains("engtype_compute") && !small.contains("engtype_cuda") { continue }
+        let parts = small.split("pid_")
+        if parts.len() < 2u64 { continue }
+        let .Some(pid) = pulse.parse.number(parts[1u64].split("_")[0u64]) else { continue }
+        let counter: u64 = 0u64
+        if pulse.win.Work.pdh_add(query, pulse.win.wide(path), 0u64, mut counter) == 0u32 { found.push((pid, counter)) }
+    }
+    if found.is_empty() { return out }
+    let _ = pulse.win.Work.pdh_collect(query)
+    std.sys.Clock.sleep(std.time.millis(700))
+    let _ = pulse.win.Work.pdh_collect(query)
+    for f in found {
+        let v = pulse.win.CounterValue {}
+        if pulse.win.Work.pdh_value(f.1, 0x8200u32, 0u64, mut v) != 0u32 || v.status > 1u32 || v.value < 0.5 { continue }
+        out.push((f.0, v.value))
+    }
+    out
+}
+
+/// Programs that use the graphics card for calculations now.
+pub fn compute() -> Vec<str> needs { pulse.win.Work, std.sys.Clock } {
+    let out: Vec<str> = []
+    let used = engines(true)
+    if used.is_empty() { return out }
+    let sums: Vec<Usage> = []
+    let names = running()
+    for f in used { add(mut sums, name_of(names, f.0), f.1, 0.0) }
+    for u in sums { out.push("${u.name}|${pulse.readings.whole(std.num.min(u.cpu, 100.0))}%") }
+    out
+}
+
+/// Each process counts with its busiest engine, as in Task Manager.
+pub fn busiest(used: Vec<(u64, f64)>) -> Vec<(u64, f64)> {
+    let out: Vec<(u64, f64)> = []
+    for u in used {
+        let known = false
+        for i in 0u64..out.len() { if out[i].0 == u.0 { known = true; if u.1 > out[i].1 { out[i] = u } } }
+        if !known { out.push(u) }
+    }
+    out
+}
+
+pub fn name_of(names: Vec<Usage>, pid: u64) -> str {
+    for n in names { if n.memory == pid.to_f64() { return n.name.clone() } }
+    "Process $pid"
+}
+
+/// Program names; the number behind each is its process number.
+pub fn running() -> Vec<Usage> needs { pulse.win.Work } {
+    let out: Vec<Usage> = []
+    let snap = pulse.win.Work.snapshot(2u32, 0u32)
+    if snap == INVALID { return out }
+    defer { let _ = pulse.win.Work.close(snap) }
+    let e: [u32; 142] = [0u32; 142]
+    e[0u64] = 568u32
+    let more = pulse.win.Work.first(snap, mut e) != 0i32
+    while more {
+        out.push(Usage { name: entry_name(e), memory: e[2u64].to_f64() })
+        more = pulse.win.Work.next(snap, mut e) != 0i32
+    }
+    out
+}
+
+pub struct Disk { id: u64 = 0u64, status: str = "", nvme: bool = false, hdd: bool = false, temp: i64 = -1i64, wear: i64 = -1i64, smart: str = "" }
+
+pub fn Disk.warns(d: Disk) -> bool {
+    d.status == "Warning" || d.status == "Unhealthy" || d.smart.starts_with("warning") || d.wear >= 100i64
+}
+
+/// "3|Healthy|SSD|NVMe" lines from Windows' own storage list.
+pub fn disks(text: str) -> Vec<Disk> {
+    let out: Vec<Disk> = []
+    for line in text.split("\n") {
+        let a = line.trim().split("|")
+        if a.len() != 4u64 { continue }
+        if pulse.parse.number(a[0u64]) is .Some(id) {
+            if id < 64u64 { out.push(Disk { id: id, status: a[1u64].clone(), hdd: a[2u64] == "HDD", nvme: a[3u64] == "NVMe" }) }
+        }
+    }
+    out
+}
+
+/// Asks the driver for temperature and wear. The disk is opened with no access rights, so nothing on it can be read or changed.
+pub fn probe(mut d: Disk) needs { pulse.win.Work } {
+    d.temp = -1i64
+    d.wear = -1i64
+    d.smart = ""
+    let h = pulse.win.Work.create_file(pulse.win.wide("\\\\.\\PhysicalDrive${d.id}"), 0u32, 3u32, 0u64, 3u32, 0u32, 0u64)
+    if h == INVALID || h == 0u64 { return }
+    defer { let _ = pulse.win.Work.close(h) }
+    let reply: [u8; 560] = [0u8; 560]
+    let size: u32 = 0u32
+    if d.nvme {
+        let q: [u32; 12] = [50u32, 0u32, 3u32, 2u32, 2u32, 0u32, 40u32, 512u32, 0u32, 0u32, 0u32, 0u32]
+        if pulse.win.Work.device_control(h, 0x2D1400u32, q, 48u32, mut reply, 560u32, mut size, 0u64) != 0i32 && size >= 560u32 { nvme(mut d, reply) }
+    }
+    if d.temp < 0i64 {
+        let q: [u32; 3] = [52u32, 0u32, 0u32]
+        if pulse.win.Work.device_control(h, 0x2D1400u32, q, 12u32, mut reply, 560u32, mut size, 0u64) != 0i32 && size >= 28u32 && (reply[12u64] != 0u8 || reply[13u64] != 0u8) {
+            heat(mut d, reply[26u64].to_i64() + 256i64 * reply[27u64].to_i64())
+        }
+    }
+}
+
+fn heat(mut d: Disk, c: i64) { if c > 0i64 && c < 150i64 { d.temp = c } }
+
+/// The NVMe health page starts at byte 48: warning bits, temperature in kelvin, spare, threshold, percentage used.
+pub fn nvme(mut d: Disk, reply: [u8]) {
+    if reply[51u64] > 100u8 || (reply[51u64] == 0u8 && reply[48u64] == 0u8) { return }
+    d.smart = if reply[48u64] == 0u8 { "OK" } else { "warning ${reply[48u64]}" }
+    heat(mut d, reply[49u64].to_i64() + 256i64 * reply[50u64].to_i64() - 273i64)
+    d.wear = reply[53u64].to_i64()
+}
+
+pub fn health(list: Vec<Disk>) -> pulse.slow.Triple {
+    if list.len() == 0u64 { return pulse.slow.Triple { status: "Unavailable", failed: true, foot: "Physical disk data unavailable" } }
+    let hot: i64 = -1i64
+    let worn: i64 = -1i64
+    let smart: u64 = 0u64
+    let bad: u64 = 0u64
+    let healthy: u64 = 0u64
+    let which = ""
+    let detail = ""
+    for d in list {
+        hot = std.num.max(hot, d.temp)
+        worn = std.num.max(worn, d.wear)
+        if !d.smart.is_empty() { smart += 1u64 }
+        if d.status == "Healthy" { healthy += 1u64 }
+        if d.warns() { bad += 1u64; which = if which.is_empty() { "Disk ${d.id}" } else { "$which, Disk ${d.id}" } }
+        detail = "${detail}Disk ${d.id}   ·   ${d.status}   ·   ${if d.temp < 0i64 { "—" } else { "${d.temp} °C" }}   ·   SMART ${if d.smart.is_empty() { "—" } else { d.smart.clone() }}   ·   Wear ${if d.wear < 0i64 { "—" } else { "${d.wear}%" }}\n"
+    }
+    pulse.slow.Triple {
+        status: if bad == 1u64 { "1 needs attention" } else if bad > 1u64 { "$bad need attention" } else if hot >= 60i64 { "High temperature" } else if healthy == list.len() { "Windows reports healthy" } else { "Partial readings" }
+        warn: bad > 0u64 || hot >= 60i64
+        a: "${list.len()}"
+        b: if hot < 0i64 { "—" } else { "$hot °C" }
+        c: if worn < 0i64 { "—" } else { "$worn%" }
+        foot: if bad > 0u64 { "Check $which" } else { "SMART available on $smart of ${list.len()} disks   ·   Click for details" }
+        detail: detail
+    }
+}
+
+/// CPU time in 100 ns units and bytes read and written by one running program at the last look.
+@derive(Copy) pub struct Spent { pid: u32, created: u64, time: u64, moved: u64 = 0u64 }
+
+pub struct Usage { name: str = "", cpu: f64 = 0.0, memory: f64 = 0.0, moved: f64 = 0.0, gpu: f64 = 0.0 }
+
+/// What a list of programs is sorted by.
+pub const BY_CPU: u64 = 0u64
+pub const BY_MEMORY: u64 = 1u64
+pub const BY_GPU: u64 = 2u64
+pub const BY_DISK: u64 = 3u64
+
+/// What the running programs used since the previous look, copies of one program added together.
+pub fn programs(last: Vec<Spent>, elapsed_ns: u64, cpus: u64, gpu: bool) -> (Vec<Usage>, Vec<Spent>) needs { pulse.win.Work, std.sys.Clock } {
+    let now: Vec<Spent> = []
+    let sums: Vec<Usage> = []
+    let cards = if gpu { busiest(engines(false)) } else { [] }
+    let snap = pulse.win.Work.snapshot(2u32, 0u32)
+    if snap == INVALID { return (sums, now) }
+    defer { let _ = pulse.win.Work.close(snap) }
+    let e: [u32; 142] = [0u32; 142]
+    e[0u64] = 568u32
+    let more = pulse.win.Work.first(snap, mut e) != 0i32
+    while more {
+        let pid = e[2u64]
+        // PROCESS_QUERY_LIMITED_INFORMATION
+        let h = if pid == 0u32 { 0u64 } else { pulse.win.Work.open_process(0x1000u32, 0i32, pid) }
+        let one = Usage { name: entry_name(e) }
+        for c in cards { if c.0 == pid.to_u64() { one.gpu = c.1 } }
+        if h != 0u64 {
+            let created: u64 = 0u64
+            let ended: u64 = 0u64
+            let kernel: u64 = 0u64
+            let user: u64 = 0u64
+            let m: [u64; 9] = [0u64; 9]
+            m[0u64] = 72u64
+            // IO_COUNTERS: three counts, then the bytes read, written and other.
+            let io: [u64; 6] = [0u64; 6]
+            let known = pulse.win.Work.process_times(h, mut created, mut ended, mut kernel, mut user) != 0i32
+            let _ = pulse.win.Work.process_memory(h, mut m, 72u32)
+            let _ = pulse.win.Work.process_io(h, mut io)
+            let _ = pulse.win.Work.close(h)
+            if known {
+                let next = Spent { pid: pid, created: created, time: kernel + user, moved: io[3u64] + io[4u64] }
+                if elapsed_ns > 0u64 { for s in last { if s.pid == pid && s.created == created {
+                    if next.time >= s.time { one.cpu = 100.0 * (next.time - s.time).to_f64() * 100.0 / elapsed_ns.to_f64() / cpus.to_f64() }
+                    if next.moved >= s.moved { one.moved = (next.moved - s.moved).to_f64() * 1.0e9 / elapsed_ns.to_f64() }
+                } } }
+                now.push(next)
+                one.memory = m[2u64].to_f64()
+            }
+        }
+        if h != 0u64 || one.gpu > 0.0 { join(mut sums, one) }
+        more = pulse.win.Work.next(snap, mut e) != 0i32
+    }
+    (sums, now)
+}
+
+fn weight(u: Usage, by: u64) -> f64 { if by == BY_MEMORY { u.memory } else if by == BY_GPU { u.gpu } else if by == BY_DISK { u.moved } else { u.cpu } }
+
+/// The first five programs as "name|value|memory". Equal ones are sorted by memory.
+pub fn ranked(sums: Vec<Usage>, by: u64) -> Vec<str> {
+    let list: Vec<Usage> = []
+    for u in sums { if by < BY_GPU || weight(u, by) > 0.0 { list.push(u.clone()) } }
+    list.sort_by { (a: Usage, b: Usage) -> Ordering =>
+        let x = weight(a, by)
+        let y = weight(b, by)
+        if y > x || (y == x && b.memory > a.memory) { .Greater } else if x == y && a.memory == b.memory { .Equal } else { .Less }
+    }
+    let out: Vec<str> = []
+    for u in list {
+        if out.len() >= 5u64 { break }
+        let value = if by == BY_DISK { pulse.readings.speed(u.moved, false) } else if by == BY_GPU { "${pulse.readings.whole(std.num.min(u.gpu, 100.0))}%" } else { "${pulse.readings.fixed1(u.cpu)}%" }
+        out.push("${u.name}|$value|${if u.memory > 0.0 { pulse.readings.size(u.memory) } else { "—" }}")
+    }
+    out
+}
+
+fn join(mut sums: Vec<Usage>, u: Usage) {
+    for i in 0u64..sums.len() {
+        if sums[i].name == u.name { sums[i].cpu += u.cpu; sums[i].memory += u.memory; sums[i].moved += u.moved; sums[i].gpu += u.gpu; return }
+    }
+    sums.push(u.clone())
+}
+
+fn add(mut sums: Vec<Usage>, name: str, cpu: f64, memory: f64) { join(mut sums, Usage { name: name.clone(), cpu: cpu, memory: memory }) }
+
+/// The program name in a PROCESSENTRY32W: UTF-16 from byte 44.
+fn entry_name(e: [u32]) -> str {
+    let s = ""
+    for i in 0u64..260u64 {
+        let word = e[11u64 + i / 2u64]
+        let c = if i % 2u64 == 0u64 { word & 0xFFFFu32 } else { word >> 16u32 }
+        if c == 0u32 { break }
+        std.text.push_scalar(mut s, if c >= 0xD800u32 && c < 0xE000u32 { 63u32 } else { c })
+    }
+    s.strip_suffix(".exe") ?? s
+}
+
+test "disk list and warnings" {
+    let list = disks("0|Healthy|SSD|NVMe\r\n1|Warning|HDD|SATA\r\nbad line\r\n")
+    assert list.len() == 2u64
+    assert list[0u64].nvme && !list[0u64].hdd && list[1u64].hdd
+    let t = health(list)
+    assert t.warn && t.status == "1 needs attention" && t.foot == "Check Disk 1"
+    assert health([]).failed
+}
+
+test "NVMe health page" {
+    let page: [u8; 560] = [0u8; 560]
+    page[49u64] = 0x3Bu8
+    page[50u64] = 1u8
+    page[51u64] = 100u8
+    page[53u64] = 7u8
+    let d = Disk { nvme: true }
+    nvme(mut d, page)
+    assert d.temp == 42i64 && d.wear == 7i64 && d.smart == "OK"
+}
+
+test "a series of pings reads like a sentence" {
+    assert series("Router", [2.0, 4.0, -1.0]) == "Router   average 3.0 ms   ·   slowest 4 ms   ·   1 of 3 lost"
+    assert series("Router", [-1.0, -1.0]) == "Router   no reply to 2 pings"
+    assert dotted(0x0101A8C0u32) == "192.168.1.1"
+}
+
+test "programs are sorted by what was asked" {
+    let list: Vec<Usage> = [Usage { name: "a", cpu: 1.0, memory: 9.0e9 }, Usage { name: "b", cpu: 7.0, memory: 2048.0, moved: 2048.0 }, Usage { name: "c", gpu: 130.0 }]
+    assert ranked(list, BY_CPU)[0u64] == "b|7.0%|2.0 KB"
+    assert ranked(list, BY_MEMORY)[0u64].starts_with("a|1.0%")
+    assert ranked(list, BY_GPU) == ["c|100%|—"]
+    assert ranked(list, BY_DISK) == ["b|2.0 KB/s|2.0 KB"]
+    assert busiest([(4u64, 3.0), (5u64, 1.0), (4u64, 8.0)]) == [(4u64, 8.0), (5u64, 1.0)]
+}

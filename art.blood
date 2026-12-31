@@ -1,0 +1,512 @@
+/// Themes and drawing: colors, icons, graphs, dials and the clock face.
+/// Sizes and angles follow Nyx Pulse, so both boards can be compared side by side.
+namespace pulse.art
+
+@derive(Copy, Eq, Show) pub enum Theme { Frost, Pure, Ambient, Onyx, Glass, Carbon, Minimal, Afterglow, Blood }
+
+pub const THEMES: u64 = 9u64
+
+pub fn Theme.at(n: u64) -> Theme {
+    let all: [Theme; 9] = [.Frost, .Pure, .Ambient, .Onyx, .Glass, .Carbon, .Minimal, .Afterglow, .Blood]
+    all[std.num.min(n, 8u64)]
+}
+
+pub fn Theme.label(t: Theme) -> str {
+    match t { .Frost => "Frost", .Pure => "Pure", .Ambient => "Ambient", .Onyx => "Onyx", .Glass => "Glass", .Carbon => "Carbon", .Minimal => "Minimal", .Afterglow => "Afterglow", .Blood => "Blood" }
+}
+
+/// Black for OLED screens only makes sense on these.
+pub fn Theme.oled(t: Theme) -> bool { t is .Onyx | .Afterglow | .Blood }
+
+/// These two are drawn over the softened desktop picture.
+pub fn Theme.needs_wall(t: Theme) -> bool { t is .Frost | .Glass }
+
+@derive(Copy) pub struct Palette {
+    card: ui.Color
+    rule: ui.Color
+    border: ui.Color
+    ink: ui.Color
+    muted: ui.Color
+    hub: ui.Color
+    /// The inner plate of a dial.
+    plate: ui.Color
+    /// The square behind a card's icon, and the state badge.
+    chip: ui.Color
+    amber: ui.Color
+    red: ui.Color
+    /// Onyx and every later theme share its layout.
+    onyx: bool
+    radius: f32
+    /// The unused part of a dial or a bar; `None` is the text color, almost clear.
+    track: Option<ui.Color> = .None
+}
+
+pub fn Palette.faint(p: Palette) -> ui.Color { p.track ?? p.ink.with_alpha(0.14) }
+
+/// `0xRRGGBB` with an opacity.
+pub fn hex(rgb: u32, a: f32) -> ui.Color {
+    ui.Color.srgb(((rgb >> 16u32) & 255u32).to_u8(), ((rgb >> 8u32) & 255u32).to_u8(), (rgb & 255u32).to_u8(), a)
+}
+
+/// The dark themes that share Onyx's layout.
+fn dark(card: ui.Color, border: ui.Color, chip: ui.Color, radius: f32) -> Palette {
+    Palette {
+        card: card, rule: hex(0x2A2D32u32, 1.0), border: border, ink: hex(0xF6F7F9u32, 1.0), muted: hex(0xA9AFB8u32, 1.0)
+        hub: hex(0x191B1Eu32, 1.0), plate: hex(0x111214u32, 1.0), chip: chip, amber: hex(0xFFE269u32, 1.0), red: hex(0xFF6277u32, 1.0), onyx: true, radius: radius
+    }
+}
+
+pub fn Theme.palette(t: Theme, opacity: f32) -> Palette {
+    match t {
+        .Glass => Palette {
+            rule: hex(0xFFFFFFu32, 0.2), muted: hex(0xDFECF9u32, 1.0), hub: hex(0x101C2Eu32, 0.45), plate: hex(0x0A1424u32, 0.35)
+            ..dark(hex(0x0F1C30u32, 0.0), hex(0xFFFFFFu32, 0.45), hex(0xFFFFFFu32, 0.2), 26.0)
+        }
+        .Carbon => dark(hex(0x141618u32, opacity), hex(0x5C5752u32, 0.4), hex(0x352E25u32, 1.0), 11.0)
+        .Minimal => dark(hex(0x0E1011u32, 0.95 * opacity), hex(0xFFFFFFu32, 0.0), hex(0x182126u32, 0.0), 15.0)
+        .Afterglow => dark(hex(0x0C1019u32, opacity), hex(0x242E40u32, 1.0), hex(0x1B2C48u32, 1.0), 15.0)
+        // Near-black, almost white words and quiet reds. Only what is too high gets a loud red.
+        .Blood => Palette {
+            rule: hex(0x241416u32, 1.0), ink: hex(0xF5E8E8u32, 1.0), muted: hex(0xB98E91u32, 1.0), hub: hex(0x120A0Bu32, 1.0), plate: hex(0x0E0809u32, 1.0)
+            amber: hex(0xE0A050u32, 1.0), red: hex(0xFF3D49u32, 1.0), track: .Some(hex(0x2C1518u32, 1.0))
+            ..dark(hex(0x0B0708u32, opacity), hex(0x241315u32, 1.0), hex(0x1F0D10u32, 1.0), 15.0)
+        }
+        .Onyx => dark(hex(0x111214u32, opacity), hex(0x2A2D32u32, 1.0), hex(0x1B2C48u32, 1.0), 13.0)
+        .Pure => Palette {
+            card: hex(0xFAFAFAu32, opacity), rule: hex(0x172036u32, 0.13), border: hex(0xFFFFFFu32, 0.25)
+            ink: hex(0x172136u32, 1.0), muted: hex(0x172136u32, 0.8), hub: hex(0xFFFFFFu32, 1.0), plate: hex(0xFFFFFFu32, 1.0), chip: hex(0xFFFFFFu32, 0.0)
+            amber: hex(0xA96600u32, 1.0), red: hex(0xC63935u32, 1.0), onyx: false, radius: 24.0
+        }
+        .Frost => Palette {
+            card: hex(0x19203Cu32, 0.8 * opacity), rule: hex(0xFFFFFFu32, 0.2), border: hex(0xFFFFFFu32, 0.25)
+            ink: hex(0xFFFFFFu32, 1.0), muted: hex(0xFFFFFFu32, 0.85), hub: hex(0x17243Bu32, 1.0), plate: hex(0x17243Bu32, 1.0), chip: hex(0xFFFFFFu32, 0.0)
+            amber: hex(0xFFD269u32, 1.0), red: hex(0xFF787Eu32, 1.0), onyx: false, radius: 24.0
+        }
+        .Ambient => Palette {
+            card: hex(0x08172Du32, 0.46 * opacity), rule: hex(0xFFFFFFu32, 0.2), border: hex(0xFFFFFFu32, 0.0)
+            ink: hex(0xFFFFFFu32, 1.0), muted: hex(0xFFFFFFu32, 0.85), hub: hex(0x17243Bu32, 1.0), plate: hex(0x17243Bu32, 1.0), chip: hex(0xFFFFFFu32, 0.0)
+            amber: hex(0xFFD269u32, 1.0), red: hex(0xFF787Eu32, 1.0), onyx: false, radius: 24.0
+        }
+    }
+}
+
+/// The accent for color slot `i` (0..5). `tint` 0 follows the theme; 1..6 fixes one color everywhere.
+pub fn accent(t: Theme, tint: u64, i: u64) -> ui.Color { hex(accent_rgb(t, tint, i), 1.0) }
+
+pub fn accent_rgb(t: Theme, tint: u64, i: u64) -> u32 {
+    let bright: [u32; 6] = [0x9AE3FFu32, 0xD3BCFFu32, 0x91F1CFu32, 0xFFCA98u32, 0xFFAEC7u32, 0xAFCFFFu32]
+    let dark: [u32; 6] = [0x1669CFu32, 0x824BD5u32, 0x008363u32, 0xAE5900u32, 0xAB3562u32, 0x3455AAu32]
+    let slot = if tint > 0u64 { (tint - 1u64) % 6u64 } else { i % 6u64 }
+    if tint == 0u64 {
+        match t {
+            .Onyx => return 0x84B3FFu32
+            .Carbon => return 0xFFB465u32
+            .Minimal => return 0xE1E5E8u32
+            .Afterglow => return 0x8DB9FFu32
+            // Six shades of red, from brick to a pale rose.
+            .Blood => return [0xC44B54u32, 0xDA9296u32, 0xD17A7Eu32, 0xBC5A52u32, 0xE6BDBDu32, 0xB9565Fu32][slot]
+            .Glass => return [0x8DEBFFu32, 0xCBBFFFu32, 0x7FEECEu32, 0xFFCE94u32, 0xF9AEDBu32, 0xA7D2FFu32][slot]
+            _ => {}
+        }
+    }
+    if tint == 0u64 && t is .Ambient { return 0xFFFFFFu32 }
+    if t is .Pure { dark[slot] } else { bright[slot] }
+}
+
+/// Amber from 75% and red from 90%, as in Nyx Pulse.
+pub fn heat(p: Palette, brand: ui.Color, value: f64) -> ui.Color {
+    if value >= 90.0 { p.red } else if value >= 75.0 { p.amber } else { brand }
+}
+
+priv const RAD: f32 = 0.017453292
+
+pub fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+pub fn polar(cx: f32, cy: f32, radius: f32, degrees: f32) -> ui.canvas.Pt {
+    pt(cx + radius * std.f32.cos(degrees * RAD), cy + radius * std.f32.sin(degrees * RAD))
+}
+
+/// Light on the edge of a glass card, brightest where the pointer is.
+pub fn shine(mut c: ui.canvas.Ctx, w: f32, h: f32, radius: f32, px: f32, py: f32) {
+    let r = std.num.max(radius - 1.0, 0.0)
+    let turn = 1.5708 * r
+    let sides: [f32; 4] = [w - 2.0 - 2.0 * r, h - 2.0 - 2.0 * r, w - 2.0 - 2.0 * r, h - 2.0 - 2.0 * r]
+    let whole = 2.0 * (sides[0u64] + sides[1u64]) + 4.0 * turn
+    let last = edge_at(w, h, r, turn, sides, 0.0)
+    let d: f32 = 0.0
+    while d < whole {
+        d = std.num.min(d + 8.0, whole)
+        let next = edge_at(w, h, r, turn, sides, d)
+        let x = ((last.x + next.x) / 2.0 - px) / 126.0
+        let y = ((last.y + next.y) / 2.0 - py) / 104.0
+        let light = 0.82 * (1.0 - std.f32.sqrt(x * x + y * y))
+        if light > 0.03 { c.line(last, next, pen(hex(0xFFFFFFu32, light), 2.0, false)) }
+        last = next
+    }
+}
+
+/// The point `d` along a rounded edge, clockwise from the left end of its top side.
+fn edge_at(w: f32, h: f32, r: f32, turn: f32, sides: [f32; 4], d: f32) -> ui.canvas.Pt {
+    let left = d
+    for i in 0u64..4u64 {
+        let (x, y) = if i == 0u64 { (1.0 + r, 1.0f32) } else if i == 1u64 { (w - 1.0, 1.0 + r) } else if i == 2u64 { (w - 1.0 - r, h - 1.0) } else { (1.0f32, h - 1.0 - r) }
+        if left <= sides[i] {
+            return if i == 0u64 { pt(x + left, y) } else if i == 1u64 { pt(x, y + left) } else if i == 2u64 { pt(x - left, y) } else { pt(x, y - left) }
+        }
+        left -= sides[i]
+        if left <= turn {
+            let (cx, cy) = if i == 0u64 { (w - 1.0 - r, 1.0 + r) } else if i == 1u64 { (w - 1.0 - r, h - 1.0 - r) } else if i == 2u64 { (1.0 + r, h - 1.0 - r) } else { (1.0 + r, 1.0 + r) }
+            return polar(cx, cy, r, 270.0 + 90.0 * i.to_f32() + (if turn > 0.0 { 90.0 * left / turn } else { 0.0 }))
+        }
+        left -= turn
+    }
+    pt(1.0 + r, 1.0)
+}
+
+pub fn pen(ink: ui.Color, width: f32, round: bool) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width: width, ink: ink, caps: if round { ui.CAP_ROUND } else { 0u32 } }
+}
+
+/// A filled circle, drawn as a ring as wide as its own radius.
+pub fn disc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, radius: f32, ink: ui.Color) {
+    c.arc(pt(cx, cy), radius / 2.0, 0.0, 360.0 * RAD, pen(ink, radius, false))
+}
+
+pub fn arc(mut c: ui.canvas.Ctx, cx: f32, cy: f32, radius: f32, start: f32, sweep: f32, style: ui.canvas.StrokeStyle) {
+    if sweep > 0.0 { c.arc(pt(cx, cy), radius, start * RAD, (start + sweep) * RAD, style) }
+}
+
+/// Draws the letters M, L, H, V (and lower case) and Z of an SVG path.
+pub fn path(mut c: ui.canvas.Ctx, d: str, ox: f32, oy: f32, scale: f32, style: ui.canvas.StrokeStyle) {
+    let b = std.bytes.of_str(d)
+    let i: u64 = 0u64
+    let cmd: u8 = 77u8
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let sx: f32 = 0.0
+    let sy: f32 = 0.0
+    while i < b.len() {
+        let ch = b[i]
+        if ch == 32u8 || ch == 44u8 { i += 1u64; continue }
+        if ch >= 65u8 && ch != 101u8 {
+            cmd = ch
+            i += 1u64
+            if ch == 122u8 || ch == 90u8 {
+                c.line(pt(ox + x * scale, oy + y * scale), pt(ox + sx * scale, oy + sy * scale), style)
+                x = sx
+                y = sy
+            }
+            continue
+        }
+        let (a, next) = number(b, i)
+        i = next
+        let nx = x
+        let ny = y
+        if cmd == 104u8 { nx = x + a }
+        else if cmd == 72u8 { nx = a }
+        else if cmd == 118u8 { ny = y + a }
+        else if cmd == 86u8 { ny = a }
+        else {
+            while i < b.len() && (b[i] == 32u8 || b[i] == 44u8) { i += 1u64 }
+            let (e, after) = number(b, i)
+            i = after
+            if cmd == 109u8 || cmd == 108u8 { nx = x + a; ny = y + e } else { nx = a; ny = e }
+        }
+        if cmd == 77u8 || cmd == 109u8 {
+            sx = nx
+            sy = ny
+            cmd = if cmd == 77u8 { 76u8 } else { 108u8 }
+        } else {
+            c.line(pt(ox + x * scale, oy + y * scale), pt(ox + nx * scale, oy + ny * scale), style)
+        }
+        x = nx
+        y = ny
+    }
+}
+
+/// Reads one number at `at`; returns it and where it ended. Always moves forward.
+priv fn number(b: [u8], at: u64) -> (f32, u64) {
+    let i = at
+    let negative = false
+    let n: f32 = 0.0
+    let place: f32 = 0.0
+    if i < b.len && b[i] == 45u8 { negative = true; i += 1u64 }
+    while i < b.len {
+        let ch = b[i]
+        if ch == 46u8 && place == 0.0 { place = 0.1 }
+        else if ch >= 48u8 && ch <= 57u8 {
+            let v = (ch - 48u8).to_f32()
+            if place > 0.0 { n = n + v * place; place = place * 0.1 } else { n = n * 10.0 + v }
+        } else { break }
+        i += 1u64
+    }
+    if i == at { i += 1u64 }
+    (if negative { 0.0 - n } else { n }, i)
+}
+
+/// A small weather picture on a 44-point square.
+pub fn sky(mut c: ui.canvas.Ctx, code: i64, night: bool, ink: ui.Color, soft: ui.Color) {
+    let sun = pen(hex(0xF6C451u32, 1.0), 2.4, true)
+    let line = pen(soft, 2.4, true)
+    if code < 0i64 { return }
+    if code <= 2i64 {
+        let m: f32 = if code == 0i64 { 22.0 } else { 16.0 }
+        if night { arc(mut c, m, m, 9.0, 20.0, 230.0, sun); arc(mut c, m + 5.5, m - 5.0, 8.0, 65.0, 140.0, sun) }
+        else {
+            arc(mut c, m, m, 7.0, 0.0, 359.9, sun)
+            for i in 0u64..8u64 { c.line(polar(m, m, 10.5, 45.0 * i.to_f32()), polar(m, m, 14.0, 45.0 * i.to_f32()), sun) }
+        }
+        if code == 0i64 { return }
+    }
+    arc(mut c, 15.0, 26.0, 6.0, 90.0, 165.0, line)
+    arc(mut c, 22.0, 21.0, 8.0, 195.0, 145.0, line)
+    arc(mut c, 31.0, 26.5, 5.5, 262.0, 188.0, line)
+    c.line(pt(15.0, 32.0), pt(31.0, 32.0), line)
+    if code >= 71i64 && (code <= 77i64 || code == 85i64 || code == 86i64) {
+        for i in 0u64..3u64 { disc(mut c, 16.0 + 7.0 * i.to_f32(), 39.0, 1.7, ink) }
+    } else if code >= 95i64 {
+        path(mut c, "M6 0l-4 6h5l-3 5", 18.0, 32.0, 1.0, sun)
+    } else if code >= 51i64 {
+        for i in 0u64..3u64 { let x = 16.0 + 7.0 * i.to_f32(); c.line(pt(x, 36.0), pt(x - 2.0, 41.0), pen(ink, 2.2, true)) }
+    } else if code == 45i64 || code == 48i64 {
+        c.line(pt(11.0, 38.0), pt(35.0, 38.0), line)
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Icon { Cpu, Memory, Network, Gpu, Vram, Drives, List, Health, Ai, Nas, Plan }
+
+pub fn icon(mut c: ui.canvas.Ctx, which: Icon, p: Palette, ink: ui.Color) {
+    let ox: f32 = if p.onyx { 6.0 } else { 0.0 }
+    let scale: f32 = if p.onyx { 0.68 } else { 0.75 }
+    let d = match which {
+        .Cpu => "M4 4h16v16H4z M8 8h8v8H8z M9 1v3m6 -3v3M9 20v3m6 -3v3M1 9h3m-3 6h3m16 -6h3m-3 6h3"
+        .Memory => "M2 5h20v13H2z M6 9v5m4 -5v5m4 -5v5m4 -5v5M6 18v3m6 -3v3m6 -3v3"
+        .Network => "M7 3v18l-5 -5m5 5 5 -5M17 21V3l5 5m-5 -5 -5 5"
+        .Gpu => "M2 5h20v13H2z M6 21h8 M15 9h4m-4 4h4"
+        .Vram => "M4 5h16v14H4z M8 9h8v6H8z M7 2v3m5 -3v3m5 -3v3M7 19v3m5 -3v3m5 -3v3"
+        .Drives => "M2 14l3 -10h14l3 10v6H2z M2 14h20 M6 17h2m2 0h2"
+        .List => "M3 5h18M3 12h13M3 19h8"
+        .Health => "M3 13h4l3 -8 4 14 3 -8 2 2h3 M4 5v-2h16v2 M4 18v3h16v-3"
+        .Ai => "M3 12h5l4 -9 4 9h5l-9 9z M8 12l4 9 4 -9 M3 12l9 -9 9 9"
+        .Nas => "M3 3h18v8H3z M3 13h18v8H3z M6 7h1m2 0h1 M6 17h1m2 0h1"
+        .Plan => "M12 14L17 8 M4 13h2 M12 4v2 M18 13h2"
+    }
+    path(mut c, d, ox, ox, scale, pen(ink, 1.7 * scale + 0.4, true))
+    if which is .Plan { arc(mut c, ox + 12.0 * scale, ox + 14.0 * scale, 10.4 * scale, 163.0, 214.0, pen(ink, 1.7 * scale + 0.4, true)); disc(mut c, ox + 12.0 * scale, ox + 14.0 * scale, 2.1 * scale, ink) }
+    if which is .Gpu { arc(mut c, ox + 8.5 * scale, ox + 11.5 * scale, 3.5 * scale, 0.0, 360.0, pen(ink, 1.6, false)) }
+}
+
+/// A line with a soft fill. Unavailable samples (`< 0`) leave a gap, never a fake zero.
+/// Up to 60 points sit one second apart from the right edge; longer lists fill the width. `glide` moves the line smoothly.
+/// Readings that come at uneven times, on a soft panel. A single reading is a dot.
+pub fn steps(mut c: ui.canvas.Ctx, points: Vec<(f32, f32, bool)>, w: f32, h: f32, ink: ui.Color, p: Palette) {
+    for j in 0u64..3u64 { let y = 1.0 + (h - 2.0) * j.to_f32() / 2.0; c.line(pt(0.0, y), pt(w, y), pen(p.rule, 1.0, false)) }
+    for i in 0u64..points.len() {
+        let x = 3.0 + points[i].0 * (w - 8.0)
+        let y = h - 3.0 - points[i].1 * (h - 6.0)
+        if points[i].2 { c.line(pt(3.0 + points[i - 1u64].0 * (w - 8.0), h - 3.0 - points[i - 1u64].1 * (h - 6.0)), pt(x, y), pen(ink, 2.0, true)) }
+        else { c.line(pt(x, y), pt(x + 1.0, y), pen(ink, 2.0, true)) }
+    }
+}
+
+pub fn graph(mut c: ui.canvas.Ctx, hist: Vec<f64>, w: f32, h: f32, max: f64, glide: f32, ink: ui.Color, p: Palette) {
+    if p.onyx && w > 100.0 {
+        for j in 0u64..3u64 {
+            let y = (h - 1.0) * j.to_f32() / 2.0 + 0.5
+            c.line(pt(0.0, y), pt(w, y), pen(p.rule, 1.0, false))
+        }
+    }
+    let n = hist.len()
+    if n < 2u64 || max <= 0.0 { return }
+    let many = n > pulse.readings.SAMPLES
+    let dx = w / (if many { n - 1u64 } else { pulse.readings.SAMPLES - 1u64 }).to_f32()
+    // While gliding, the newest second enters slowly from the right.
+    let left = w - dx * (n - 1u64).to_f32() + if glide > 0.0 && !many { dx * (1.0 - glide) } else { 0.0 }
+    // Blood, the only theme with a track of its own, has pale lines that would fill up too brightly.
+    let soft = ink.with_alpha(if p.track is .Some(_) { 0.08 } else if p.onyx { 0.20 } else { 0.16 })
+    for i in 1u64..n {
+        let a = hist[i - 1u64]
+        let b = hist[i]
+        if a < 0.0 || b < 0.0 { continue }
+        let x0 = left + dx * (i - 1u64).to_f32()
+        let x1 = left + dx * i.to_f32()
+        if x1 <= 0.0 || x0 >= w { continue }
+        let y0 = h - 1.0 - std.num.min(a / max, 1.0).to_f32() * (h - 2.0)
+        let y1 = h - 1.0 - std.num.min(b / max, 1.0).to_f32() * (h - 2.0)
+        let slope = (y1 - y0) / dx
+        if x1 > w { y1 = y0 + slope * (w - x0); x1 = w }
+        if x0 < 0.0 { y0 -= slope * x0; x0 = 0.0 }
+        if many { c.line(pt((x0 + x1) / 2.0, h), pt((x0 + x1) / 2.0, (y0 + y1) / 2.0), pen(soft, dx, false)) }
+        else {
+            c.tri_solid(pt(x0, y0), pt(x1, y1), pt(x1, h), soft, 0u32)
+            c.tri_solid(pt(x0, y0), pt(x1, h), pt(x0, h), soft, 0u32)
+        }
+        c.line(pt(x0, y0), pt(x1, y1), pen(ink, 2.0, true))
+        if i == n - 1u64 && p.onyx && !many { disc(mut c, x1 - 2.0, y1, 2.6, ink) }
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Design { Graph, Speedometer, Ring, Segments, Strip, Rings }
+
+pub fn Design.at(n: u64) -> Design {
+    let all: [Design; 6] = [.Graph, .Speedometer, .Ring, .Segments, .Strip, .Rings]
+    all[std.num.min(n, 5u64)]
+}
+
+pub fn Design.label(d: Design) -> str {
+    match d { .Graph => "Graph", .Speedometer => "Speedometer", .Ring => "Ring", .Segments => "Segments", .Strip => "Compact strip", .Rings => "Core rings" }
+}
+
+/// The 128-point dial of Nyx Pulse, scaled by `k`. Text is added by the card.
+pub fn dial(mut c: ui.canvas.Ctx, design: Design, value: f64, brand: ui.Color, p: Palette, k: f32) {
+    let m = 64.0 * k
+    let share = (std.num.clamp(value, 0.0, 100.0) / 100.0).to_f32()
+    let ink = heat(p, brand, value)
+    let faint = p.faint()
+    if p.onyx {
+        disc(mut c, m, m, 62.0 * k, p.hub)
+        arc(mut c, m, m, 62.0 * k, 0.0, 360.0, pen(p.rule, 1.0, false))
+        if design is .Speedometer { disc(mut c, m, m, 37.0 * k, p.plate) }
+    }
+    match design {
+        .Graph | .Strip | .Rings => ()
+        .Speedometer => {
+            arc(mut c, m, m, 55.0 * k, 142.0, 256.0, pen(faint, 5.0 * k, true))
+            arc(mut c, m, m, 60.0 * k, 336.56, 33.28, pen(p.amber, 2.0 * k, true))
+            arc(mut c, m, m, 60.0 * k, 373.68, 24.32, pen(p.red, 2.0 * k, true))
+            for i in 0u64..41u64 {
+                let a = 142.0 + 6.4 * i.to_f32()
+                let major = i % 5u64 == 0u64
+                let tick = (if i >= 36u64 { p.red } else { p.ink }).with_alpha(if major { 0.9 } else { 0.42 })
+                c.line(polar(m, m, (if major { 40.0 } else { 46.0 }) * k, a), polar(m, m, 49.0 * k, a), pen(tick, (if major { 1.7 } else { 0.85 }) * k, true))
+            }
+            arc(mut c, m, m, 55.0 * k, 142.0, 256.0 * share, pen(ink, 5.5 * k, true))
+            if value >= 0.0 {
+                let a = 142.0 + 256.0 * share
+                // Triangles are painted below every stroke, so the needle is two strokes.
+                c.line(polar(m, m, 9.0 * k, a + 180.0), polar(m, m, 28.0 * k, a), pen(ink, 4.0 * k, true))
+                c.line(pt(m, m), polar(m, m, 46.0 * k, a), pen(ink, 2.0 * k, true))
+            }
+            disc(mut c, m, m, 6.0 * k, ink)
+            disc(mut c, m, m, 3.0 * k, p.hub)
+        }
+        .Ring => {
+            arc(mut c, m, m, 51.0 * k, -90.0, 359.99, pen(faint, 8.0 * k, false))
+            if value > 0.0 {
+                arc(mut c, m, m, 51.0 * k, -90.0, 359.99 * share, pen(ink, 8.0 * k, true))
+                let tip = polar(m, m, 51.0 * k, -90.0 + 360.0 * share)
+                disc(mut c, tip.x, tip.y, 5.0 * k, ink)
+                disc(mut c, tip.x, tip.y, 2.3 * k, p.hub)
+            }
+        }
+        .Segments => {
+            for i in 0u64..50u64 {
+                let lit = 50.0 * share - i.to_f32()
+                let start = -90.0 + 7.2 * i.to_f32()
+                arc(mut c, m, m, 51.0 * k, start, 4.9, pen(faint, 12.0 * k, false))
+                if lit > 0.0 {
+                    let tone = if i >= 45u64 { p.red } else if i >= 38u64 { p.amber } else { brand }
+                    arc(mut c, m, m, 51.0 * k, start, 4.9 * std.num.min(1.0, lit), pen(tone, 12.0 * k, false))
+                }
+            }
+        }
+    }
+}
+
+/// A 48-point analog face.
+pub fn clock(mut c: ui.canvas.Ctx, k: f32, hour: u64, minute: u64, second: u64, brand: ui.Color, ink: ui.Color) {
+    arc(mut c, 24.0 * k, 24.0 * k, 22.5 * k, 0.0, 360.0, pen(brand.with_alpha(0.75), 1.5 * k, false))
+    for n in 0u64..12u64 {
+        let a = 30.0 * n.to_f32() - 90.0
+        let long = n % 3u64 == 0u64
+        c.line(polar(24.0 * k, 24.0 * k, 20.0 * k, a), polar(24.0 * k, 24.0 * k, (if long { 16.0 } else { 18.0 }) * k, a), pen(brand.with_alpha(0.8), (if long { 1.7 } else { 1.0 }) * k, false))
+    }
+    let h = 30.0 * (hour % 12u64).to_f32() + 0.5 * minute.to_f32() - 90.0
+    c.line(pt(24.0 * k, 24.0 * k), polar(24.0 * k, 24.0 * k, 11.0 * k, h), pen(ink, 2.7 * k, true))
+    c.line(pt(24.0 * k, 24.0 * k), polar(24.0 * k, 24.0 * k, 16.0 * k, 6.0 * minute.to_f32() - 90.0), pen(ink, 2.0 * k, true))
+    c.line(pt(24.0 * k, 24.0 * k), polar(24.0 * k, 24.0 * k, 18.0 * k, 6.0 * second.to_f32() - 90.0), pen(brand, 1.2 * k, true))
+    disc(mut c, 24.0 * k, 24.0 * k, 2.5 * k, brand)
+}
+
+/// The three small pictures on the plan card that choose a dial, on a 20-point square.
+pub fn dial_mark(mut c: ui.canvas.Ctx, design: Design, ink: ui.Color) {
+    match design {
+        .Speedometer => {
+            arc(mut c, 10.0, 11.0, 8.0, 145.0, 250.0, pen(ink, 1.7, true))
+            c.line(pt(10.0, 11.0), polar(10.0, 11.0, 5.4, 312.0), pen(ink, 1.7, true))
+            disc(mut c, 10.0, 11.0, 1.5, ink)
+        }
+        .Ring => arc(mut c, 10.0, 10.0, 7.2, -90.0, 310.0, pen(ink, 2.0, true))
+        _ => for n in 0u64..12u64 { arc(mut c, 10.0, 10.0, 7.2, 30.0 * n.to_f32(), 19.0, pen(ink, 2.8, false)) }
+    }
+}
+
+/// Blood that fills a meter up to its value. The surface moves a little with every second.
+pub fn liquid(mut c: ui.canvas.Ctx, w: f32, h: f32, value: f64, phase: f32) {
+    if value <= 0.0 { return }
+    let top = h - h * (std.num.min(value, 100.0) / 100.0).to_f32()
+    // One canvas takes a limited number of triangles, so a wide card gets wider steps.
+    let step = std.num.max(6.0, w / 52.0)
+    let x: f32 = 0.0
+    let deep = hex(0x560A12u32, 0.34)
+    let rim = hex(0x8E2832u32, 0.60)
+    while x < w && c.len() < 300u64 {
+        let a = tide(top, x, phase)
+        let b = tide(top, x + step, phase)
+        c.tri_solid(pt(x, a), pt(x + step, b), pt(x + step, h), deep, 0u32)
+        c.tri_solid(pt(x, a), pt(x + step, h), pt(x, h), deep, 0u32)
+        c.line(pt(x, a), pt(x + step, b), pen(rim, 1.2, false))
+        x += step
+    }
+}
+
+fn tide(top: f32, x: f32, phase: f32) -> f32 { std.num.max(top + 2.2 * std.f32.sin(x / 17.0 + phase) + 1.1 * std.f32.sin(x / 7.0 - 1.3 * phase), 1.0) }
+
+test "blood never spills over a canvas" {
+    for value in [0.0f64, 1.0, 55.5, 100.0, 140.0] {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 442.0, 186.0), 0u64)
+        liquid(mut c, 442.0, 186.0, value, 3.0)
+        assert c.dropped() == 0u64
+    }
+}
+
+test "path numbers read signs and decimals" {
+    let b = std.bytes.of_str("-3.5 12")
+    let (a, next) = number(b, 0u64)
+    assert a == -3.5
+    assert next == 4u64
+    let (x, end) = number(b, 5u64)
+    assert x == 12.0
+    assert end == 7u64
+}
+
+test "every icon draws, stays in its limits and drops nothing" {
+    let all: [Icon; 11] = [.Cpu, .Memory, .Network, .Gpu, .Vram, .Drives, .List, .Health, .Ai, .Nas, .Plan]
+    for which in all {
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 30.0, 30.0), 0u64)
+        icon(mut c, which, Theme.Onyx.palette(1.0), hex(0xFFFFFFu32, 1.0))
+        assert c.len() >= 3u64
+        assert c.dropped() == 0u64
+    }
+}
+
+test "a full minute of graph and a full dial fit one canvas" {
+    let hist: Vec<f64> = []
+    for i in 0u64..60u64 { hist.push(i.to_f64()) }
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 200.0, 60.0), 0u64)
+    graph(mut c, hist, 200.0, 60.0, 100.0, 0.0, hex(0xFFFFFFu32, 1.0), Theme.Onyx.palette(1.0))
+    assert c.tri_len() == 118u64
+    assert c.dropped() == 0u64
+    for d in [Design.Speedometer, Design.Ring, Design.Segments] {
+        let k = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 128.0, 128.0), 0u64)
+        dial(mut k, d, 100.0, hex(0xFFFFFFu32, 1.0), Theme.Onyx.palette(1.0), 1.0)
+        assert k.dropped() == 0u64
+    }
+}
+
+test "a gap in the readings is not drawn" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 80.0, 40.0), 0u64)
+    let hist: Vec<f64> = [10.0, 20.0, -1.0, 30.0, 40.0]
+    graph(mut c, hist, 80.0, 40.0, 100.0, 0.0, hex(0xFFFFFFu32, 1.0), Theme.Pure.palette(1.0))
+    assert c.len() == 2u64
+}

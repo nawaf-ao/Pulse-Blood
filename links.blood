@@ -1,0 +1,106 @@
+/// Which programs use the network now. Windows counts bytes per connection only when that was switched on for the
+/// connection, and switching it on needs an administrator. Pulse Blood never does that; it says so instead.
+namespace pulse.links
+
+const HELP: str = "Resource Monitor, Network shows the traffic of every program."
+
+/// One connection: state, local address and port, remote address and port, process number.
+@derive(Copy, Eq) pub struct Flow { row: [u32; 6] = [0u32; 6], sent: u64 = 0u64, got: u64 = 0u64, at: u64 = 0u64 }
+
+pub fn Flow.same(a: Flow, b: Flow) -> bool {
+    for i in 1u64..6u64 { if a.row[i] != b.row[i] { return false } }
+    true
+}
+
+pub struct Rate { pid: u64 = 0u64, down: f64 = 0.0, up: f64 = 0.0 }
+
+/// The open connections of a MIB_TCPTABLE_OWNER_PID, without those inside this PC.
+pub fn open(table: Vec<u32>) -> Vec<Flow> {
+    let out: Vec<Flow> = []
+    if table.is_empty() { return out }
+    for i in 0u64..std.num.min(table[0u64].to_u64(), (table.len() - 1u64) / 6u64) {
+        let f = Flow {}
+        for j in 0u64..6u64 { f.row[j] = table[1u64 + i * 6u64 + j] }
+        if f.row[0u64] == 5u32 && f.row[5u64] != 0u32 && f.row[3u64] & 255u32 != 127u32 { out.push(f) }
+    }
+    out
+}
+
+fn connections() -> Option<Vec<Flow>> needs { pulse.win.Work } {
+    let words: u64 = 6145u64
+    for _ in 0u64..4u64 {
+        let table: Vec<u32> = Vec.filled(words, 0u32)
+        let size: u32 = (words * 4u64).to_u32()
+        // IPv4, connections with their process numbers.
+        let status = pulse.win.Work.connections(mut table, mut size, 0i32, 2i32, 4i32, 0i32)
+        if status == 0u32 { return .Some(open(table)) }
+        if status != 122u32 || size > 4194304u32 { return .None }
+        words = size.to_u64() / 4u64 + 600u64
+    }
+    .None
+}
+
+/// False when Windows does not count this connection.
+fn count(mut f: Flow) -> bool needs { pulse.win.Work, std.sys.Clock } {
+    let on: [u8; 1] = [0u8]
+    // TCP_ESTATS_DATA_ROD_v0: bytes sent, segments sent, bytes received.
+    let data: [u64; 12] = [0u64; 12]
+    let row = f.row
+    let status = pulse.win.Work.flow(mut row, 1i32, mut on, 0u32, 1u32, 0u64, 0u32, 0u32, mut data, 0u32, 96u32)
+    f.sent = data[0u64]
+    f.got = data[2u64]
+    f.at = std.sys.Clock.now()
+    status == 0u32 && on[0u64] != 0u8
+}
+
+/// Bytes per second for each program, from two looks at the same connections.
+pub fn rates(before: Vec<Flow>, after: Vec<Flow>) -> (Vec<Rate>, u64) {
+    let out: Vec<Rate> = []
+    let matched: u64 = 0u64
+    for b in after { for a in before {
+        if !a.same(b) || b.at <= a.at || b.sent < a.sent || b.got < a.got { continue }
+        matched += 1u64
+        let seconds = (b.at - a.at).to_f64() / 1.0e9
+        let down = (b.got - a.got).to_f64() / seconds
+        let up = (b.sent - a.sent).to_f64() / seconds
+        let known = false
+        for i in 0u64..out.len() { if out[i].pid == b.row[5u64].to_u64() { known = true; out[i].down += down; out[i].up += up } }
+        if !known { out.push(Rate { pid: b.row[5u64].to_u64(), down: down, up: up }) }
+    } }
+    out.sort_by { (a: Rate, b: Rate) -> Ordering => if b.down + b.up > a.down + a.up { .Greater } else if b.down + b.up == a.down + a.up { .Equal } else { .Less } }
+    (out, matched)
+}
+
+pub fn report() -> Vec<str> needs { pulse.win.Work, std.sys.Clock } {
+    let .Some(first) = connections() else { return ["Windows did not list the connections.", HELP] }
+    if first.is_empty() { return ["No program has an open internet connection now.", HELP] }
+    let before: Vec<Flow> = []
+    for f in first { let one = f; if count(mut one) { before.push(one) } }
+    if before.is_empty() { return ["Windows is not counting traffic per program on this PC.", HELP] }
+    std.sys.Clock.sleep(std.time.millis(1000))
+    let after: Vec<Flow> = []
+    if connections() is .Some(list) { for f in list { let one = f; if count(mut one) { after.push(one) } } }
+    let (found, matched) = rates(before, after)
+    if matched == 0u64 { return ["The connections ended before they could be compared.", HELP] }
+    let names = pulse.native.running()
+    let out: Vec<str> = []
+    for r in found { if r.down + r.up > 0.0 && out.len() < 8u64 { out.push("${pulse.native.name_of(names, r.pid)}   ·   ↓ ${pulse.readings.speed(r.down, false)}   ·   ↑ ${pulse.readings.speed(r.up, false)}") } }
+    if out.is_empty() { out.push("No traffic on the counted connections in the last second.") }
+    out.push("$matched of ${first.len()} connections counted: TCP over IPv4 only. $HELP")
+    out
+}
+
+test "only real connections are listed" {
+    let t: Vec<u32> = [3u32, 5u32, 1u32, 1u32, 0x01010101u32, 2u32, 40u32, 5u32, 1u32, 1u32, 0x0100007Fu32, 2u32, 41u32, 2u32, 1u32, 1u32, 0x01010101u32, 2u32, 42u32]
+    let list = open(t)
+    assert list.len() == 1u64 && list[0u64].row[5u64] == 40u32
+    assert open([9u32]).is_empty()
+}
+
+test "speeds come from two looks" {
+    let a = Flow { row: [5u32, 1u32, 1u32, 2u32, 2u32, 40u32], sent: 100u64, got: 1000u64, at: 1000000000u64 }
+    let b = Flow { sent: 300u64, got: 5000u64, at: 3000000000u64, ..a }
+    let (list, n) = rates([a], [b])
+    assert n == 1u64 && list[0u64].pid == 40u64 && list[0u64].down == 2000.0 && list[0u64].up == 100.0
+    assert rates([b], [a]).1 == 0u64
+}

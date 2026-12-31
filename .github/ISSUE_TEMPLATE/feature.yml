@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest a widget or an improvement to a workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This request is public. Use invented examples and text only. For security concerns, follow SECURITY.md. If you need a private reporting channel, ask only for that channel in every field.
+  - type: textarea
+    id: task
+    attributes:
+      label: What are you trying to do?
+      placeholder: I want to compare two periods of CPU activity while a render is running.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: Describe the action and what you would see. Use sample readings only.
+      placeholder: I could pause the CPU graph to compare two peaks while other cards keep updating.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried so far?
+      description: Mention any existing setting or workaround and where it falls short.
+  - type: checkboxes
+    id: redaction
+    attributes:
+      label: Privacy check
+      options:
+        - label: I removed personal details, addresses, paths and secrets. I included no logs, screenshots, settings, service replies or attachments.
+          required: true
