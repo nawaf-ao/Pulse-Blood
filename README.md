@@ -2,8 +2,6 @@
 
 [![Written in Blood](https://img.shields.io/badge/Written%20in-Blood-B4233C?style=for-the-badge&labelColor=32151D)](https://github.com/anomalyco/blood)
 
-Created and maintained by [@nawaf-ao](https://github.com/nawaf-ao).
-
 ![A Windows desktop monitor rewritten in Blood](media/masthead.png)
 
 **Pulse Blood is an experimental Windows desktop monitor written in [Blood](https://github.com/anomalyco/blood).** Watch CPU, memory, GPU and network activity on your desktop or in six live taskbar icons. Optional cards show a NAS, AI workloads and ChatGPT and Claude usage limits.
