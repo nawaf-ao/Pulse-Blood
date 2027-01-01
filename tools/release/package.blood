@@ -8,6 +8,7 @@ Package {
     ]
     ffi: .Some { value: Ffi {
         symbols: [
+            "GetFileAttributesW", "CreateFileW", "GetFileInformationByHandle", "CloseHandle"
             "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW"
             "FindWindowW", "GetWindowRect", "PrintWindow", "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject", "GetDIBits", "DeleteObject", "DeleteDC", "SetProcessDpiAwarenessContext"
             "GdiplusStartup", "GdiplusShutdown", "GdipCreateBitmapFromScan0", "GdipGetImageGraphicsContext", "GdipDeleteGraphics", "GdipDisposeImage", "GdipSetTextRenderingHint"

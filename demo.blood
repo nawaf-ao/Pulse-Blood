@@ -9,9 +9,21 @@ fn swing(t: f64, speed: f64, low: f64, high: f64) -> f64 {
 
 fn quota(minutes: u64, used: f64, left: u64, now: u64) -> pulse.slow.Quota { pulse.slow.Quota { minutes: minutes, used: used, reset: now + left, read: now - 40u64 } }
 
-/// Everything that stays the same while the demo runs.
+/// A demo accepts only an optional theme by name. No file, profile or command can be mixed in.
+pub fn theme(args: [str]) -> Option<u64> {
+    if args.len == 0u64 || args[0u64] != "--demo" { return .None }
+    if args.len == 1u64 { return .Some(pulse.config.Config {}.theme) }
+    if args.len != 3u64 || args[1u64] != "--theme" { return .None }
+    let name = pulse.parse.lower(args[2u64])
+    for i in 0u64..pulse.art.THEMES {
+        if name == pulse.parse.lower(pulse.art.Theme.at(i).label()) { return .Some(i) }
+    }
+    .None
+}
+
+/// Never carry a previously loaded device, history or pending job into a picture.
 pub fn start(mut s: pulse.State) {
-    s.demo = true
+    s = pulse.State { demo: true }
     s.now = pulse.cards.Now { year: 2027u64, month: 1u64, weekday: 5u64, day: 1u64, hour: 10u64, minute: 9u64, second: 6u64, unix: 1798797000u64 }
     let now = s.now.unix
     s.cfg.ai = true
@@ -82,4 +94,33 @@ test "the demo asks for nothing" {
     step(mut s)
     assert s.r.cpu.hist.len() == 60u64 && s.quality.samples.len() == 24u64
     assert pulse.due_jobs(mut s).is_empty()
+}
+
+test "a demo cannot be combined with a profile or another command" {
+    assert theme(["--demo"]) == .Some(8u64)
+    assert theme(["--demo", "--theme", "Onyx"]) == .Some(3u64)
+    assert theme(["--demo", "--theme", "unknown"]) is .None
+    assert theme(["--home", "sample", "--demo"]) is .None
+    assert theme(["--demo", "--home", "sample"]) is .None
+    assert theme(["--demo", "--theme", "Glass", "--home", "sample"]) is .None
+    for flag in ["--readings", "--icons", "--guard", "--install", "--remove", "--uninstall", "--restarted", "--note"] {
+        assert theme([flag.clone(), "--demo"]) is .None
+        assert theme(["--demo", flag.clone()]) is .None
+    }
+}
+
+test "a demo discards all four saved devices, location, history and pending work" {
+    let s = pulse.State {}
+    for slot in 0u64..4u64 {
+        s.cfg.set_device(slot, pulse.remote.Device { on: true, name: "Canary", host: "canary.example", user: "sample" })
+    }
+    s.cfg.city = "Canary"
+    s.address = "192.0.2.1"
+    s.logged.push("Canary")
+    s.asks.push(pulse.jobs.Job.Links)
+    start(mut s)
+    assert s.cfg.device(0u64).host == "nas.example" && s.cfg.device(1u64).host == "workshop.example"
+    for slot in 2u64..4u64 { assert s.cfg.device(slot).host.is_empty() && s.cfg.device(slot).name.is_empty() }
+    assert s.cfg.city.is_empty() && s.address.is_empty() && s.logged.is_empty() && s.asks.is_empty()
+    assert s.demo && pulse.due_jobs(mut s).is_empty()
 }

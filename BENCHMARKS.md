@@ -4,9 +4,7 @@
 
 Pulse Blood was built to find out what the [Blood](https://github.com/anomalyco/blood) language can do. This page has the results, including the ones Blood lost.
 
-**In short:** Blood is fast, careful about mistakes and pleasant to test. The finished program needs far less processor time than its C# relative. It needs more memory, takes longer to build, and Blood itself is still early and changes almost daily.
-
-Measured on 31 December 2026 with Blood 0.0.26 on one PC: AMD Ryzen 9 5900X, 32 GB, Windows 11 Pro. Blood calls its Windows support experimental. Your numbers will differ.
+The original side-by-side measurements and search tests below were recorded on 31 December 2026. The follow-up repeated only the standalone tasks, independently of either desktop application. Both sets used Blood 0.0.26 on Windows 11 x64. Timing varies with hardware, background activity, compiler and runtime.
 
 ## The same kind of program twice
 
@@ -29,19 +27,19 @@ This compares two programs, not only two languages. They draw with different too
 
 ## The same small tasks in three languages
 
-The same steps in Blood, C# and C, each in one thread. All answers were identical. Milliseconds, less is better; the middle of three runs of seven rounds.
+We ran the [standalone programs](tools/bench/speed) again with fixed inputs. Each program ran once to warm up, followed by three measured launches in rotating order. Each launch ran each task seven times. The table shows the median of the three launch medians in milliseconds. The [CSV](tools/bench/results.csv) includes the best and median time in microseconds and the answer for every measured launch. Every shared answer matched exactly.
 
 | Task | Blood | C# | C |
 | --- | ---: | ---: | ---: |
-| Planets, decimal math | 138 | **130** | 82 |
-| Prime numbers up to 20 million | **32** | 51 | 28 |
-| Multiplying two 500 × 500 tables | **19** | 106 | 14 |
-| Sorting a million numbers | **92** | 115 | 90 |
-| Two million small objects, made and freed | **18** | 122 | 121 |
-| Looking up numbers in a table | **43** | 102 | – |
-| Counting a million words | **66** | 216 | – |
+| Planetary simulation | 134.0 | 136.8 | 81.2 |
+| Prime numbers up to 20 million | 25.3 | 50.2 | 27.0 |
+| Multiply two 500 × 500 matrices | 17.7 | 113.2 | 15.9 |
+| Sort a million numbers | 97.7 | 114.5 | 93.3 |
+| Make and traverse binary trees | 17.0 | 122.8 | 120.6 |
+| Look up numbers in a map | 46.9 | 109.5 | — |
+| Count a million words | 78.1 | 207.5 | — |
 
-Bold is the faster of Blood and C#. C# is the .NET Framework that Nyx Pulse uses; newer versions of .NET are usually faster and were not measured. C is Clang 22 with `-O3`. Blood stops on number overflow and on reading past the end, and C does not. In the fifth task C uses the memory manager of Windows, while Blood brings a quicker one.
+In the earlier run, C# edged out Blood on the planetary simulation. This time the order reversed by less than 3 ms. Small differences like that can disappear between runs. C# used the .NET Framework 4.x compiler and runtime. Modern .NET was outside this comparison. The C build used Clang 22.1.8 with the flags below. Allocators, collection implementations and garbage collection differ, particularly for the tree task. Its C version explicitly frees each tree while C# can defer reclamation.
 
 ## Searching text, against ripgrep
 
@@ -58,16 +56,16 @@ Blood's website says its search tool is 2.37 times faster than ripgrep with a pa
 | Source code, ignoring case | **277** / 547 | **49** / 91 |
 | Source code, counting | **308** / 610 | **53** / 106 |
 
-**The claim holds: 2.6 times in the same kind of test.** Part of that lead comes from more threads. bgrep may read one large file with several, and ripgrep uses one. With one thread each it is 1.6 times, and ripgrep wins one of the eight searches. The log follows the recipe and the pattern of Blood's makers, and the source code is Blood's own. The website compares with ripgrep 14 on another system.
+**In this workload the measured ratio was 2.6× as installed.** Part of that lead comes from more threads. bgrep may read one large file with several, and ripgrep uses one. With one thread each it is 1.6 times, and ripgrep wins one of the eight searches. The log follows the recipe and the pattern of Blood's makers, and the source code is Blood's own. The website compares with ripgrep 14 on another system.
 
 ## What Blood's makers say
 
 | Claim | Result here |
 | --- | --- |
-| "A stupidly fast language" | **Mostly.** Faster than C# in six of seven tasks, 6% slower in one. Between 2% and 69% slower than C, except for the memory task. |
+| "A stupidly fast language" | The follow-up had lower medians than .NET Framework C# on these seven tasks. Clang C had lower medians than Blood on three of five shared tasks. |
 | Their search tool is 2.37 times faster than ripgrep | **Yes, as installed.** With one thread each the lead is smaller. |
 | Checks reuse earlier work, about 0.2 s after a one-line change in their code | **Yes, after the first time.** About 0.5 s for Pulse Blood. The very first check took 100 s. |
-| Tests that cannot have changed are skipped | **Yes.** After a one-line change, 7 of 109 tests ran again. |
+| Tests that cannot have changed are skipped | **Yes.** In the original run, after a one-line change, 7 of 109 tests ran again. |
 | Tests can replace files, clocks and other services | **Yes.** Their example passes, and tests of Pulse Blood use it for files. |
 | Failing input shrinks to a small example | **Yes.** Their own example went from 535 to 1, exactly as described. |
 | Every state of a small model can be checked | **Yes.** It proved a safe airlock and found the fault in an unsafe one. |
@@ -99,7 +97,7 @@ Blood fits an experiment or a small tool now. Something many people depend on sh
 
 ## Try it yourself
 
-The small programs are in [`tools/bench`](tools/bench). Close other programs first and run each version several times.
+The small programs are in [`tools/bench`](tools/bench). Use the x64 .NET Framework compiler. The C flags require an x86-64-v3 processor. Run each executable once, then rotate the order across three timed launches.
 
 ```sh
 cd tools/bench/speed
@@ -107,10 +105,11 @@ blood build mb.main -o speed-blood.exe
 clang -O3 -march=x86-64-v3 speed.c -o speed-c.exe
 csc /optimize+ /platform:x64 /out:speed-cs.exe speed.cs
 
-cd ../claims
-blood test
+./speed-blood.exe
+./speed-c.exe
+./speed-cs.exe
 ```
 
 Each line shows the task, the best and the middle time in microseconds, and the answer. `python tools/bench/search.py <bgrep> <rg> <folder with source code>` repeats the searches. It writes its test files, about 50 MB, into a temporary folder and removes them.
 
-In `claims`, the test about pages has to fail: it is the example that shrinks from 535 to 1.
+Separately, running `blood test` in `tools/bench/claims` deliberately fails the pages example. Its failing case shrinks from 535 to 1.

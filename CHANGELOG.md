@@ -12,4 +12,5 @@ The first public candidate.
 - Alerts, history, profiles and layout files. Fewer readings while a full-screen game runs.
 - Setup with repair, going back and removal. A check for downloaded releases.
 - Starts again by itself after an error, once in ten minutes.
-- `--demo` for a look around with invented readings.
+- An isolated `--demo` with invented readings, optional theme selection and no saved connections.
+- A manual Windows verification workflow and an explicit packaging file list.

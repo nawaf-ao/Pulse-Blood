@@ -1,26 +1,16 @@
-# ![Pulse Blood](media/masthead.png)
+# Pulse Blood
 
-<p align="center">
-  <strong>What Blood did well, what it did badly, and the measurements.</strong>
-</p>
+![A Windows desktop monitor rewritten in Blood](media/masthead.png)
 
-<p align="center">
-  <a href="#benchmark"><strong>Benchmark</strong></a> &nbsp; · &nbsp;
-  <a href="#advantages">Advantages</a> &nbsp; · &nbsp;
-  <a href="#disadvantages">Disadvantages</a> &nbsp; · &nbsp;
-  <a href="#what-we-could-not-do">Limits</a> &nbsp; · &nbsp;
-  <a href="#what-we-built-from-scratch">Built from scratch</a> &nbsp; · &nbsp;
-  <a href="#the-tool">The tool</a> &nbsp; · &nbsp;
-  <a href="#get-it">Get it</a>
-</p>
+**Pulse Blood is an experimental Windows desktop monitor written in [Blood](https://github.com/anomalyco/blood).** Watch CPU, memory, GPU and network activity on your desktop or in six live taskbar icons. Optional cards show a NAS, AI workloads and ChatGPT and Claude usage limits.
 
-[Blood](https://github.com/anomalyco/blood) is a young programming language with big promises. Small examples say little about a language, so we took a program we already had and wrote it again. [Nyx Pulse](../../../Nyx-Pulse) is a desktop monitor for Windows, written in C#. **Pulse Blood is that monitor in Blood**: the same cards, the same rules, new code.
+We rewrote [Nyx Pulse](../../../Nyx-Pulse) to see how Blood handles a real Windows app. Could it draw smooth graphs, call hardware drivers, survive a crash and install on a clean PC? Our first build failed the clean Windows test.
 
-That gave us two programs to compare, and a list of what Blood does well, what it does badly, and what it cannot do yet.
+[Try the demo](#get-it) · [See the widgets](#the-tool) · [Benchmarks](#benchmark) · [What worked](#advantages) · [Trade-offs](#disadvantages) · [Limits](#what-we-could-not-do) · [Build it](#build-it)
 
 ## Benchmark
 
-**The same program twice.** Both ran at the same time on one PC, with the same six cards, theme and size.
+**The Blood board used less CPU time, but took more memory and started a little later.** These are historical measurements of two different implementations. Both boards ran together on one PC with six cards, the same theme and the same size.
 
 | | Pulse Blood | Nyx Pulse (C#) | Better |
 | --- | ---: | ---: | --- |
@@ -31,19 +21,17 @@ That gave us two programs to compare, and a list of what Blood does well, what i
 | Start until the board is visible | 0.81 s | 0.70 s | **C#** |
 | Building after a one-line change | 4.7 s | 0.7 s for everything | **C#** |
 
-Processor is the share of one core. This compares two programs with different drawing toolkits, not only two languages.
+CPU percentages refer to one core. The drawing toolkits and runtimes differ, so this comparison cannot isolate the effect of the language.
 
-**Small tasks.** Blood was faster than C# in six of seven, and 2% to 69% slower than C in four of the five that also ran in C. In the fifth, making many small objects, it was far ahead because it brings a quicker memory manager.
+**We also ran seven standalone tasks again.** All implementations returned the same answers on shared tasks. Blood and .NET Framework C# finished the planetary simulation within 3 ms of each other. The largest gap came from building and traversing trees, where the runtimes manage memory differently.
 
-**Their promises.** Blood's makers say their search tool is 2.37 times faster than ripgrep. Here it was 2.6 times faster as installed, and 1.6 times with one thread each.
-
-**[All measurements](BENCHMARKS.md)**: every task, every claim we checked, the ones we did not, and the code to repeat it. Measured on 31 December 2026 with Blood 0.0.26. Another PC will give other numbers.
+[Read the measurements and limitations](BENCHMARKS.md) · [Inspect the three timed runs](tools/bench/results.csv) · [Repeat the benchmarks](BENCHMARKS.md#try-it-yourself)
 
 ## Advantages
 
-- **Little work while idle.** The same board needed about an eighth of the processor time.
+- **Little work while idle.** The one-second charts averaged 0.36% of one core in the original comparison.
 - **Mistakes are caught early.** We tried ten classic ones. Blood refused eight before the program ran and stopped the other two while it ran. The messages usually say how to fix them.
-- **Testing is quick.** After a one-line change, 7 of 109 tests ran again and the rest were skipped. A check took about half a second.
+- **Testing is quick.** In an earlier build, after a one-line change, 7 of 109 tests ran again and the rest were skipped. A check took about half a second.
 - **It can talk to Windows directly.** No C code was needed.
 - **One program file.** With one fix, described below, it needs nothing else.
 
@@ -52,9 +40,9 @@ Processor is the share of one core. This compares two programs with different dr
 - **Building is slow.** The first check took 100 seconds, the first build another 18.
 - **More memory** than the C# program, and a slightly slower start.
 - **A serious error ends the program at once.** None of its own code can run after that, not even to start again.
-- **It did not start on a clean Windows.** Blood programs need Microsoft's `VCRUNTIME140.dll`, which Windows does not have by itself. Two library names in [package.blood](package.blood) fixed it.
+- **It did not start on a clean Windows.** The first build expected Microsoft's `VCRUNTIME140.dll`, which was missing from our test machine. Two library names in [package.blood](package.blood) fixed it.
 - **The window toolkit is young.** Tray icons and notifications are missing on Windows, and several windows at once cost too much.
-- **It changes almost every day.** Two newer versions appeared within three days of ours. Any of them may break older code.
+- **Blood is still in pre-alpha.** Two newer versions appeared within three days of ours. Any of them may break older code.
 
 **Our verdict:** a good choice for an experiment or a small tool. Something many people depend on should wait until the language settles down.
 
@@ -87,7 +75,7 @@ Windows itself encrypts the saved connections. Pulse Blood calls it from Blood.
 
 ## The tool
 
-If you came for the monitor: it shows CPU, memory, GPU, disks, network, a NAS and AI limits on your desktop. For everyday use, take [Nyx Pulse](../../../Nyx-Pulse), the original. Take this one to see what Blood can do. They are separate, and both can run on one PC.
+Pulse Blood has its own executable, settings and connections. You can try it without installing or replacing the original app.
 
 ![The Blood theme: meters fill with red as the load rises, next to network graphs, drives, a NAS, local AI models and ChatGPT and Claude limits. All readings are invented.](media/pulse.gif)
 
@@ -104,7 +92,7 @@ If you came for the monitor: it shows CPU, memory, GPU, disks, network, a NAS an
 
 > **Unsigned preview.** Windows may warn you about it or block it. [Check your download](GUIDE.md#check-a-download) against `SHA256SUMS` first. If the numbers differ, or you do not know where the file came from, stop.
 
-Right-click a card for the menu, or right-click its icon beside the clock. To look around first, start `PulseBlood.exe --demo`: it shows invented readings and connects to nothing.
+**Try it without connecting anything.** Extract Portable, open PowerShell in the folder containing the executable and run `.\PulseBlood.exe --demo`. Right-click any card or tray icon for the menu. [Try a different theme](GUIDE.md#demo-mode) or [review what stays local](PRIVACY.md).
 
 ### AI widgets
 
@@ -203,11 +191,12 @@ Run the newer Setup. It keeps the version before it, so you can go back. Pulse B
 
 ## Build it
 
-With Blood 0.0.26 and LLVM 22 on your path:
+On Windows x64, use Blood 0.0.26, LLVM 22.1.8 and Visual Studio C++ Build Tools. From a clean checkout, run the [verification script](tools/verify.py) with Python 3.11 or newer.
 
-```sh
-blood test
-blood build pulse.main -o build/PulseBlood.exe
+```powershell
+python -IB tools/verify.py
 ```
 
-[Testing](TESTING.md) describes the checks and how the packages are made. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Notices](NOTICES.md)
+It fetches the locked dependencies, runs the app and packaging tests offline, builds both programs and verifies the archives in a temporary folder. [Testing](TESTING.md) includes the commands for keeping a local build. Links into `tools/` and `package.blood` require the Source download.
+
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changes](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Notices](NOTICES.md)

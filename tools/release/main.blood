@@ -14,6 +14,10 @@
 namespace make
 
 extern service Win {
+    fn attributes(@ptr name: [u16]) -> u32 = "GetFileAttributesW"
+    fn open_file(@ptr name: [u16], access: u32, share: u32, security: u64, mode: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    fn information(h: u64, @ptr mut info: [u32]) -> i32 = "GetFileInformationByHandle"
+    fn close(h: u64) -> i32 = "CloseHandle"
     fn begin(@ptr file: [u16], clear: i32) -> u64 = "BeginUpdateResourceW"
     fn update(h: u64, kind: u64, name: u64, language: u16, @ptr data: [u8], size: u32) -> i32 = "UpdateResourceW"
     fn end(h: u64, discard: i32) -> i32 = "EndUpdateResourceW"
@@ -497,15 +501,116 @@ fn stamp(exe: str, ico: Vec<u8>, version: str) -> bool needs { Win } {
 
 // ---- packages
 
-/// All files below a folder, in order, without build results, Git's own data or links.
-fn files(root: str, below: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// A new source, license or screenshot needs explicit review before it can ship.
+fn approved() -> Vec<str> {
+    let names: Vec<str> = [
+        ".gitattributes"
+        ".github/ISSUE_TEMPLATE/bug.yml"
+        ".github/ISSUE_TEMPLATE/config.yml"
+        ".github/ISSUE_TEMPLATE/feature.yml"
+        ".github/workflows/windows.yml"
+        ".gitignore"
+        "BENCHMARKS.md"
+        "CHANGELOG.md"
+        "CONTRIBUTING.md"
+        "GUIDE.md"
+        "LICENSE"
+        "NOTICES.md"
+        "PRIVACY.md"
+        "README.md"
+        "ROADMAP.md"
+        "SECURITY.md"
+        "TESTING.md"
+        "alerts.blood"
+        "art.blood"
+        "board.blood"
+        "cards.blood"
+        "center.blood"
+        "config.blood"
+        "demo.blood"
+        "desktop.blood"
+        "details.blood"
+        "gpu.blood"
+        "guard.blood"
+        "history.blood"
+        "jobs.blood"
+        "licenses/BLOOD-LICENSE.txt"
+        "licenses/THIRD-PARTY-NOTICES.md"
+        "licenses/UNICODE-LICENSE.txt"
+        "links.blood"
+        "main.blood"
+        "media/afterglow.png"
+        "media/ai.png"
+        "media/blood.png"
+        "media/carbon.png"
+        "media/connections.png"
+        "media/masthead.png"
+        "media/onyx.png"
+        "media/pulse.gif"
+        "media/tray.gif"
+        "media/tray.png"
+        "native.blood"
+        "package.blood"
+        "package.lock"
+        "parse.blood"
+        "pop.blood"
+        "readings.blood"
+        "release.blood"
+        "remote.blood"
+        "setup.blood"
+        "slow.blood"
+        "tip.blood"
+        "tools/bench/claims/lock.blood"
+        "tools/bench/claims/main.blood"
+        "tools/bench/claims/package.blood"
+        "tools/bench/claims/package.lock"
+        "tools/bench/claims/pages.blood"
+        "tools/bench/results.csv"
+        "tools/bench/search.py"
+        "tools/bench/speed/main.blood"
+        "tools/bench/speed/package.blood"
+        "tools/bench/speed/speed.c"
+        "tools/bench/speed/speed.cs"
+        "tools/release/main.blood"
+        "tools/release/package.blood"
+        "tools/release/package.lock"
+        "tools/verify.py"
+        "tray.blood"
+        "vault.blood"
+        "wall.blood"
+        "win.blood"
+    ]
+    names
+}
+
+/// Do not descend through junctions or take the contents of a linked file.
+/// BY_HANDLE_FILE_INFORMATION has 13 DWORDs. Index 10 is nNumberOfLinks.
+fn regular(path: str, folder: bool) -> bool needs { Win } {
+    let attrs = Win.attributes(wide(path))
+    if (attrs & 0x400u32) != 0u32 || ((attrs & 16u32) != 0u32) != folder { return false }
+    if folder { return true }
+    let h = Win.open_file(wide(path), 0u32, 1u32, 0u64, 3u32, 0x00200000u32, 0u64)
+    let info: Vec<u32> = []
+    for _ in 0u64..13u64 { info.push(0u32) }
+    let ok = Win.information(h, mut info)
+    let _ = Win.close(h)
+    ok != 0i32 && info[10u64] == 1u32 && (info[0u64] & 0x400u32) == 0u32
+}
+
+/// Reject links even during a privacy scan. Only the default data stream is read.
+fn files(root: str, below: str) -> Vec<str> needs { std.sys.Fs, Win } fails { std.sys.IoError } {
     let out: Vec<str> = []
-    for e in std.sys.Fs.list(if below.is_empty() { root } else { "$root/$below" })? {
+    let dir = if below.is_empty() { root.clone() } else { "$root/$below" }
+    if !regular(dir, true) { fail std.sys.IoError { kind: .NotFound, path: "unsafe folder" } }
+    for e in std.sys.Fs.list(dir)? {
         let path = if below.is_empty() { e.name.clone() } else { "$below/${e.name}" }
         match e.kind {
             .Dir => if e.name != ".git" && e.name != ".blood" && e.name != "build" { for f in files(root, path)? { out.push(f.clone()) } }
-            .File => out.push(path.clone())
-            _ => { }
+            .File => {
+                if !regular("$root/$path", false) { fail std.sys.IoError { kind: .NotFound, path: "unsafe file" } }
+                out.push(path.clone())
+            }
+            _ => { fail std.sys.IoError { kind: .NotFound, path: "unexpected link or special file" } }
         }
     }
     out.sort()
@@ -519,13 +624,50 @@ fn hex(b: [u8]) -> str {
     std.sys.decode_utf8_lossy(out)
 }
 
+fn matches_manifest(actual: [str], names: [str]) -> bool {
+    if actual.len != names.len { return false }
+    for i in 0u64..names.len { if actual[i] != names[i] { return false } }
+    true
+}
+
+test "release list is ordered, unique and exact" {
+    let names = approved()
+    assert matches_manifest(names, names)
+    for i in 1u64..names.len() { assert names[i - 1u64] < names[i] }
+    assert !matches_manifest(["media/private.png"], ["media/tray.png"])
+    assert !matches_manifest(["README.md", "private.log"], ["README.md"])
+    assert !matches_manifest(["README.md"], ["README.md", "LICENSE"])
+}
+
+/// The version becomes a directory name and part of each archive path.
+fn safe_version(version: str) -> bool {
+    if version.is_empty() || version.ends_with(".") { return false }
+    for c in std.bytes.of_str(version) {
+        if !((c >= 48u8 && c <= 57u8) || (low(c) >= 97u8 && low(c) <= 122u8) || c == 45u8 || c == 46u8) { return false }
+    }
+    true
+}
+
+test "package versions cannot introduce paths" {
+    assert safe_version("0.9.0-rc.1")
+    assert !safe_version("../private") && !safe_version("a\\b") && !safe_version("a:b") && !safe_version(".")
+}
+
 /// The papers that go with the portable program.
 fn beside(f: str) -> bool {
-    for one in ["README.md", "GUIDE.md", "BENCHMARKS.md", "PRIVACY.md", "CHANGELOG.md", "LICENSE", "NOTICES.md", "SECURITY.md"] { if f == one { return true } }
+    for one in ["README.md", "GUIDE.md", "BENCHMARKS.md", "PRIVACY.md", "CHANGELOG.md", "LICENSE", "NOTICES.md", "SECURITY.md", "CONTRIBUTING.md", "TESTING.md", "ROADMAP.md"] { if f == one { return true } }
     f.starts_with("licenses/") || f.starts_with("media/")
 }
 
-fn pack(tree: str, exe: str, version: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, zip.Error } {
+fn pack(tree: str, exe: str, version: str, to: str) needs { std.sys.Fs, std.sys.Stdio, Win } fails { std.sys.IoError, zip.Error } {
+    if !safe_version(version) { fail std.sys.IoError { kind: .NotFound, path: "unsafe version" } }
+    let names = approved()
+    let actual = files(tree, "")?
+    if !matches_manifest(actual, names) {
+        say("Stopped: unexpected or missing files. Use a clean release tree and check approved() first.")
+        fail std.sys.IoError { kind: .NotFound, path: "release manifest" }
+    }
+    if !regular(exe, false) { fail std.sys.IoError { kind: .NotFound, path: "unsafe program" } }
     std.sys.Fs.make_dir_all(to)?
     let program = std.sys.Fs.read(exe)?
     // Windows does not have this file by itself. A program that asks for it would not start on a clean PC.
@@ -533,9 +675,9 @@ fn pack(tree: str, exe: str, version: str, to: str) needs { std.sys.Fs, std.sys.
     let base = "PulseBlood-$version"
     let portable = zip.Archive.new()
     portable.put("$base/PulseBlood.exe", program, .Deflated)?
-    for f in files(tree, "")? { if beside(f) { portable.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? } }
+    for f in names { if beside(f) { portable.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? } }
     let source = zip.Archive.new()
-    for f in files(tree, "")? { source.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? }
+    for f in names { source.put("$base/$f", std.sys.Fs.read("$tree/$f")?, .Deflated)? }
     std.sys.Fs.write("$to/$base-Setup.exe", program)?
     std.sys.Fs.write("$to/$base-Portable.zip", portable.to_bytes())?
     std.sys.Fs.write("$to/$base-Source.zip", source.to_bytes())?
@@ -565,7 +707,7 @@ fn has(b: [u8], word: [u8], step: u64) -> bool {
 fn low(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
 
 /// Looks for each private word in every file, as plain text and as Windows text. The words themselves are never printed.
-fn scan(folder: str, words: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn scan(folder: str, words: str) -> u64 needs { std.sys.Fs, std.sys.Stdio, Win } fails { std.sys.IoError } {
     let hits: u64 = 0u64
     let n: u64 = 0u64
     for f in files(folder, "")? {

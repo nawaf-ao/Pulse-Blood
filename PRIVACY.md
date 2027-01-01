@@ -2,6 +2,10 @@
 
 No account, no telemetry, no advertising, no automatic updates. Pulse Blood shows your readings to you and to nobody else.
 
+## Sharing a screenshot
+
+Use [demo mode](GUIDE.md#demo-mode) with `--demo`. It starts with invented readings and devices, skips saved settings, history, the encrypted vault and wallpaper, and leaves the crash log alone. Network checks, external commands and saving are disabled. Other windows and the desktop outside the board may still show private information. Crop to the app before sharing.
+
 ## What can be contacted
 
 A new installation contacts nothing. Each line below starts only after you turn it on or press its button.
@@ -34,6 +38,6 @@ Turning a kind of history off deletes its file. Settings files have a `.bak` cop
 
 ## What it never does
 
-It never asks for a password or key, never accepts an unknown SSH device, and never takes a picture of your screen. Frost and Glass read your wallpaper file to blur it.
+It never asks for a password or key, never accepts an unknown SSH device, and never takes a picture of your screen. Outside the demo, Frost and Glass read your wallpaper file to blur it.
 
 Your screen can still show private things: device names, your local and public address, running programs. Look before you share a screenshot.

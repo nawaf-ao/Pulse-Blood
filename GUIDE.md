@@ -1,5 +1,17 @@
 # Guide
 
+## Demo mode
+
+Close any running Pulse Blood board, then open PowerShell in the extracted Portable folder.
+
+```powershell
+.\PulseBlood.exe --demo
+```
+
+To start with another look, use `.\PulseBlood.exe --demo --theme Onyx`. Try Blood, Glass, Frost, Carbon, Afterglow, Pure, Ambient or Minimal as well. A demo runs in memory with invented readings. It cannot open a profile, test connections or save changes. Combining `--demo` with `--home` or another command returns an error.
+
+Exit the demo from its tray menu before starting your regular board.
+
 [Overview](README.md) · [Privacy](PRIVACY.md)
 
 ## The board

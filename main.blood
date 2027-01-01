@@ -420,6 +420,7 @@ fn forget_plan(mut s: State, what: u64) {
 }
 
 fn try_out(mut s: State, what: u64, enable: bool) {
+    if s.demo { s.told[what] = "Connection tests are off in the demo."; return }
     if s.testing[what] { return }
     let d = drafted(s)
     if what < 4u64 && !d.ready() { s.told[what] = if d.host.is_empty() { "Enter a host and a username first." } else { d.problem() }; return }
@@ -453,7 +454,7 @@ fn save_device(mut s: State) -> bool {
     let wrong = if d.on && d.host.is_empty() { "Enter a host and a username first." } else { d.problem() }
     if !wrong.is_empty() { s.told[s.slot] = wrong; return false }
     let old = s.cfg.device(s.slot)
-    s.told[s.slot] = "Saved."
+    s.told[s.slot] = if s.demo { "Changed for this demo only." } else { "Saved." }
     s.draft = d.clone()
     s.port = "${d.port}"
     if d == old { return false }
@@ -535,7 +536,7 @@ pub fn change(mut s: State, move msg: Msg) {
         .Zoom { larger } => s.cfg.scale = if larger { std.num.min(s.cfg.scale + 5u64, 200u64) } else { std.num.max(s.cfg.scale - 5u64, 50u64) }
         .OpenCenter => { s.center = true; return }
         .CloseCenter => { s.center = false; return }
-        .TestNote => { s.notes.push(pulse.alerts.Note { title: "Pulse Blood", text: "Notifications work." }); s.last_note = 0u64; return }
+        .TestNote => { if s.demo { return }; s.notes.push(pulse.alerts.Note { title: "Pulse Blood", text: "Notifications work." }); s.last_note = 0u64; return }
         .CloseDetails => { s.details = .None; return }
         .Open { card } => { open_card(mut s, card); return }
         .Pop { card } => { open_pop(mut s, card); return }
@@ -543,8 +544,8 @@ pub fn change(mut s: State, move msg: Msg) {
         .EditCards => { s.pop = .None; s.tab = 2u64; s.center = true; return }
         .SortDrives => { s.by_activity = !s.by_activity; return }
         .CheckWeather => { if !s.busy[WEATHER] && s.now.unix >= s.weather.at + 30u64 { s.due[WEATHER] = 0u64 }; return }
-        .CheckLinks => { s.links = ["Counting for one second…"]; s.asks.push(pulse.jobs.Job.Links); return }
-        .OpenMonitor => { s.asks.push(pulse.jobs.Job.Show { program: "resmon.exe", args: "" }); return }
+        .CheckLinks => { if s.demo { s.links = ["Connection checks are off in the demo."]; return }; s.links = ["Counting for one second…"]; s.asks.push(pulse.jobs.Job.Links); return }
+        .OpenMonitor => { if s.demo { return }; s.asks.push(pulse.jobs.Job.Show { program: "resmon.exe", args: "" }); return }
         .Set { what, n } => if !set(mut s, what, n) { return }
         .Toggle { card } => s.cfg.toggle(card)
         .Shift { card, later } => s.cfg.shift(card, later)
@@ -574,11 +575,12 @@ pub fn change(mut s: State, move msg: Msg) {
             if !s.busy[CLAUDE] && s.now.unix >= s.plans.claude_at + 30u64 { s.due[CLAUDE] = 0u64 }
             return
         }
-        .CompareNet => { s.compared = ["Testing…"]; s.asks.push(pulse.jobs.Job.Compare); return }
+        .CompareNet => { if s.demo { s.compared = ["Network tests are off in the demo."]; return }; s.compared = ["Testing…"]; s.asks.push(pulse.jobs.Job.Compare); return }
         .Pin { letter } => { if s.cfg.pins.contains(letter) { s.cfg.pins.retain { o => o != letter } } else { s.cfg.pins.push(letter) }; s.page = 0u64 }
         .Adapter { name } => { s.cfg.adapter = name.clone(); s.r.choice = name; s.r.last_index = 0u32; s.r.down.hist = []; s.r.up.hist = [] }
         .CityText { text } => { s.city_text = text; return }
         .FindCity => {
+            if s.demo { return }
             let text = s.city_text.trim()
             if text.len() > 1u64 && text.len() <= 80u64 { s.searching = true; s.cities = []; s.asks.push(pulse.jobs.Job.Search { text: text.clone() }) }
             return
@@ -603,6 +605,10 @@ pub fn change(mut s: State, move msg: Msg) {
 
 /// One file window at a time.
 fn pick(mut s: State, what: pulse.jobs.Picking) {
+    if s.demo {
+        if what is .List { s.checked = "File checks are off in the demo." } else { s.said = "Files are off in the demo." }
+        return
+    }
     if s.picking { return }
     s.picking = true
     s.asks.push(pulse.jobs.Job.Pick { what: what, list: match s.release { .Some(l) => l.clone(), .None => pulse.release.List {} } })
@@ -695,13 +701,13 @@ fn again(mut s: State, kind: u64, seconds: u64) {
 }
 
 fn note(mut s: State, title: str, text: str) {
-    if s.cfg.alerts && s.notes.len() < 20u64 { s.notes.push(pulse.alerts.Note { title: title.clone(), text: text.clone() }) }
+    if !s.demo && s.cfg.alerts && s.notes.len() < 20u64 { s.notes.push(pulse.alerts.Note { title: title.clone(), text: text.clone() }) }
 }
 
 /// The notification to show now. The others wait for the chosen spacing, the end of a snooze or of a full-screen program.
 pub fn next_note(mut s: State) -> Option<pulse.alerts.Note> {
     let now = s.now.unix
-    if s.notes.is_empty() || now < s.cfg.snooze_until || (s.cfg.quiet && s.occupied) || (s.last_note <= now && now < s.last_note + s.cfg.spacing) { return .None }
+    if s.demo || s.notes.is_empty() || now < s.cfg.snooze_until || (s.cfg.quiet && s.occupied) || (s.last_note <= now && now < s.last_note + s.cfg.spacing) { return .None }
     s.last_note = now
     try { .Some(s.notes.remove(0u64)?) } catch { std.NotFound { .. } => .None }
 }
@@ -1005,7 +1011,7 @@ pub fn card_number(c: pulse.config.Card) -> u64 {
 }
 
 /// The files belong to the main loop, so a menu only leaves the wish here.
-fn change_profile(mut s: State, n: u64) { s.wish = .Some(n) }
+fn change_profile(mut s: State, n: u64) { if !s.demo { s.wish = .Some(n) } }
 
 fn marks(s: State) -> pulse.tray.Marks {
     pulse.tray.Marks {
@@ -1170,11 +1176,47 @@ fn setup_draw(_id: ui.app.Main, s: pulse.setup.State, mut v: ui.View<pulse.setup
 /// Tests pass their own folder, so they never touch the owner's settings.
 fn home(args: Vec<str>) -> str needs { std.sys.Host } { if args.len() > 1u64 && args[0u64] == "--home" { args[1u64].clone() } else { pulse.config.folder() } }
 
+/// Only the live board may read the profile, arm the crash guard and sample the machine.
+/// Returns a mark for detecting changes to protected connections.
+fn start_board(mut s: State, dir: str, program: str, args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, pulse.win.Win, pulse.win.Work, pulse.vault.Seal } {
+    s.cfg = pulse.config.first(dir, program)
+    let crash = pulse.guard.reason(dir)
+    if !crash.is_empty() { s.log.push("${pulse.parse.stamp(pulse.desktop.now().unix)}   Pulse Blood   stopped: $crash"); pulse.guard.forget(dir) }
+    pulse.guard.listen(dir)
+    pulse.guard.begin(program, args)
+    let blank = pulse.vault.mark(pulse.config.Config {})
+    let found = pulse.vault.load(dir, mut s.cfg)
+    s.locked_out = found is .Broken
+    // What the encrypted file holds. It is written again only when a connection changes.
+    let stored = if found is .Missing { blank.clone() } else { pulse.vault.mark(s.cfg) }
+    if found is .Missing && pulse.vault.mark(s.cfg) != blank && pulse.vault.save(dir, s.cfg) { stored = pulse.vault.mark(s.cfg); scrub(s, dir) }
+    if args.len() > 2u64 && args[2u64] == "--note" { change(mut s, Msg.TestNote) }
+    s.now = pulse.desktop.now()
+    s.hovered = s.now.unix
+    if s.cfg.keep_history { s.memory.restore(read(dir, "history.csv"), s.now.unix); s.limits = pulse.history.limits_from(read(dir, "limits.csv"), s.now.unix) }
+    if s.cfg.keep_traffic { s.traffic = pulse.history.traffic_from(read(dir, "traffic.csv")) }
+    for l in read(dir, "errors.log").split("\n") { if !l.trim().is_empty() { s.logged.push(l.clone()) } }
+    s.asks.push(pulse.jobs.Job.Startup { change: .None, program: program.clone() })
+    s.r.choice = s.cfg.adapter.clone()
+    s.r.start()
+    s.r.nv = pulse.gpu.open()
+    s.r.sample()
+    pulse.gpu.sample(mut s.r)
+    stored
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         provide { std.Unsafe } {
             provide { pulse.win.Win } {
                 let args = std.os.args()
+                // Check every argument before dispatching commands, even those that write files or run Setup.
+                let theme = pulse.demo.theme(args)
+                let demo = theme is .Some(_)
+                if !demo && args.contains("--demo") {
+                    std.sys.Stdio.eprintln("Use --demo alone or --demo --theme <name>.")
+                    return 2u8
+                }
                 if args.len() > 1u64 && args[0u64] == "--icons" { return try { std.sys.Fs.write(args[1u64], icons(36u64))?; 0u8 } catch { std.sys.IoError { .. } => 1u8 } }
                 if args.len() > 0u64 && args[0u64] == "--readings" {
                     print_readings()
@@ -1182,59 +1224,55 @@ pub fn main() -> u8 {
                 }
                 let me = std.sys.Process.self_path() ?? ""
                 if args.len() > 1u64 && args[0u64] == "--guard" { provide { pulse.win.Work } { pulse.guard.watch(me, args, home(args.slice(2u64, args.len()))) }; return 0u8 }
-                let dir = home(args)
                 let mode = pulse.setup.mode(me, args)
                 if mode != pulse.setup.Mode.Board { provide { ui.WindowHost, std.tasks.PoolTasks, pulse.tray.Shell, pulse.win.Work } { return setup(mode, me) } }
-                let signal = pulse.desktop.signal()
-                let farewell = pulse.desktop.farewell()
+                // All boards use the same window titles. Keep the mutex, but a demo must never
+                // reveal an existing board's settings or react to another copy's requests.
+                let signal = if demo { 0u64 } else { pulse.desktop.signal() }
+                let farewell = if demo { 0u64 } else { pulse.desktop.farewell() }
+                // As with the board mutex, Windows releases this marker at process exit.
+                if demo { let _ = pulse.win.Win.create_mutex(0u64, 0i32, pulse.win.wide("Local\\PulseBloodDemo")) }
                 let first = pulse.desktop.only_copy()
                 // After a crash the ended copy can take a moment to leave.
                 if !first && args.contains("--restarted") { for _ in 0u64..60u64 { std.sys.Clock.sleep(std.time.millis(250)); first = pulse.desktop.only_copy(); if first { break } } }
                 if !first {
+                    if demo { std.sys.Stdio.eprintln("Close the running Pulse Blood board before starting a demo."); return 1u8 }
+                    // A demo owns the same window titles, but has no listener for normal commands.
+                    let marker = pulse.win.Win.create_mutex(0u64, 0i32, pulse.win.wide("Local\\PulseBloodDemo"))
+                    let preview = marker != 0u64 && pulse.win.Win.last_error() == 183u32
+                    if marker != 0u64 { let _ = pulse.win.Win.shut(marker) }
+                    if preview {
+                        let _ = pulse.win.Win.message(0u64, pulse.win.wide("Close the Pulse Blood demo before opening your saved board."), pulse.win.wide("Pulse Blood"), 64u32)
+                        return 1u8
+                    }
                     let _ = pulse.win.Win.set_event(signal)
                     return 0u8
                 }
-                let paths = pulse.jobs.paths()
-                let program = std.sys.Process.self_path() ?? ""
+                let dir = if demo { "" } else { home(args) }
+                let paths = if demo { pulse.jobs.Paths {} } else { pulse.jobs.paths() }
+                let program = me
                 provide { ui.WindowHost, std.tasks.PoolTasks, pulse.win.Work, pulse.wall.Picture, pulse.tray.Shell, pulse.vault.Seal } {
                     let todo = std.sync.Channel.new<pulse.jobs.Job>(32u64)
                     let done = std.sync.Channel.new<pulse.jobs.Done>(32u64)
                     scope {
-                    let one = fork { pulse.jobs.worker(paths, todo, done) }
-                    let two = fork { pulse.jobs.worker(paths, todo, done) }
-                    let three = fork { pulse.jobs.worker(paths, todo, done) }
-                    let four = fork { pulse.jobs.worker(paths, todo, done) }
-                    let five = fork { pulse.jobs.worker(paths, todo, done) }
-                    let six = fork { pulse.jobs.worker(paths, todo, done) }
+                    let one = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
+                    let two = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
+                    let three = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
+                    let four = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
+                    let five = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
+                    let six = fork { if !demo { pulse.jobs.worker(paths, todo, done) } }
                     let r = ui.app.Runner.open<WinId, Msg>()
                     defer r.close()
                     r.set_quit_policy(.Explicit)
-                    let s = State { cfg: if args.contains("--demo") && !args.contains("--home") { pulse.config.Config {} } else { pulse.config.first(dir, program) } }
-                    let crash = pulse.guard.reason(dir)
-                    if !crash.is_empty() { s.log.push("${pulse.parse.stamp(pulse.desktop.now().unix)}   Pulse Blood   stopped: $crash"); pulse.guard.forget(dir) }
-                    if !args.contains("--demo") { pulse.guard.listen(dir); pulse.guard.begin(program, args) }
-                    let blank = pulse.vault.mark(pulse.config.Config {})
-                    let found = pulse.vault.load(dir, mut s.cfg)
-                    s.locked_out = found is .Broken
-                    // What the encrypted file holds. It is written again only when a connection changes.
-                    let stored = if found is .Missing { blank.clone() } else { pulse.vault.mark(s.cfg) }
-                    if found is .Missing && pulse.vault.mark(s.cfg) != blank && pulse.vault.save(dir, s.cfg) { stored = pulse.vault.mark(s.cfg); scrub(s, dir) }
+                    let s = State {}
+                    let stored = ""
+                    if theme is .Some(n) {
+                        pulse.demo.start(mut s)
+                        s.cfg.set_theme(n)
+                        s.hovered = s.now.unix
+                    } else { stored = start_board(mut s, dir, program, args) }
                     let slept: u64 = 0u64
                     let testing = args.len() > 2u64 && args[2u64] == "--note"
-                    let demo = args.contains("--demo")
-                    if testing { change(mut s, Msg.TestNote) }
-                    s.now = pulse.desktop.now()
-                    s.hovered = s.now.unix
-                    if s.cfg.keep_history { s.memory.restore(read(dir, "history.csv"), s.now.unix); s.limits = pulse.history.limits_from(read(dir, "limits.csv"), s.now.unix) }
-                    if s.cfg.keep_traffic { s.traffic = pulse.history.traffic_from(read(dir, "traffic.csv")) }
-                    for l in read(dir, "errors.log").split("\n") { if !l.trim().is_empty() { s.logged.push(l.clone()) } }
-                    s.asks.push(pulse.jobs.Job.Startup { change: .None, program: program.clone() })
-                    s.r.choice = s.cfg.adapter.clone()
-                    s.r.start()
-                    s.r.nv = pulse.gpu.open()
-                    s.r.sample()
-                    pulse.gpu.sample(mut s.r)
-                    if demo { s = State { cfg: s.cfg.clone() }; pulse.demo.start(mut s); s.hovered = s.now.unix }
                     s.dpi = std.num.clamp(pulse.win.Win.dpi().to_f32() / 96.0, 0.5, 5.0)
                     look_at_screens(mut s)
                     s.measure()
@@ -1257,9 +1295,9 @@ pub fn main() -> u8 {
                                 s.beat_ms = pulse.win.Win.ticks()
                                 // One clock counts sleep and the other does not, so the difference grows only while the PC sleeps.
                                 let awake: u64 = 0u64
-                                if pulse.win.Win.awake(mut awake) != 0i32 {
+                                if !demo && pulse.win.Win.awake(mut awake) != 0i32 {
                                     let gap = s.beat_ms - std.num.min(awake / 10000u64, s.beat_ms)
-                                    if !demo && before != 0u64 && (gap > slept + 3000u64 || s.beat_ms > before + 90000u64) { woke(mut s) }
+                                    if before != 0u64 && (gap > slept + 3000u64 || s.beat_ms > before + 90000u64) { woke(mut s) }
                                     slept = gap
                                 }
                                 s.glide = if s.cfg.smooth && !s.cfg.saver { 0.02 } else { 0.0 }
@@ -1272,7 +1310,7 @@ pub fn main() -> u8 {
                                     watch_readings(mut s)
                                 }
                                 if s.beats % 5u64 == 0u64 || s.gaming {
-                                    let front = pulse.desktop.front()
+                                    let front = if demo { 0i32 } else { pulse.desktop.front() }
                                     s.occupied = front >= 2i32 && front <= 4i32
                                     s.gaming = s.cfg.game && !demo && front == 3i32
                                     s.contrast = pulse.desktop.contrast()
@@ -1358,7 +1396,7 @@ pub fn main() -> u8 {
                             other => change(mut s, other)
                         }
                         if s.wish is .Some(n) && !demo { s.wish = .None; switch_profile(mut s, dir, n) }
-                        if s.file is .Some(_) { let chosen = s.file.take(); if chosen is .Some(f) { let (what, path) = f; use_file(mut s, what, path) } }
+                        if !demo && s.file is .Some(_) { let chosen = s.file.take(); if chosen is .Some(f) { let (what, path) = f; use_file(mut s, what, path) } }
                         if s.forgot && !demo { s.forgot = false; drop_memory(s, dir); if s.cfg.keep_history { write(dir, "limits.csv", pulse.history.limits_text(s.limits)) } }
                         if s.pop is .Some(p) && p.at is .None { s.pop = .Some(pulse.pop.Pop { at: .Some(pulse.desktop.cursor()), ..p }) }
                         s.measure()
@@ -1430,7 +1468,7 @@ pub fn main() -> u8 {
                         }
                     }
                     if !demo { save_memory(s, dir); if s.log.len() > 0u64 { save_log(mut s, dir) } }
-                    pulse.tray.close_choosers()
+                    if !demo { pulse.tray.close_choosers() }
                     std.tasks.scope_token().cancel()
                     todo.close()
                     done.close()
@@ -1821,4 +1859,25 @@ test "the processor details ask for the programs" {
     assert wanted(s, 8u64)
     change(mut s, Msg.SortDrives)
     assert s.by_activity
+}
+
+test "demo controls cannot schedule external actions or notifications" {
+    let s = State {}
+    pulse.demo.start(mut s)
+    change(mut s, Msg.CityText { text: "Lisbon" })
+    change(mut s, Msg.FindCity)
+    change(mut s, Msg.Test { what: 6u64 })
+    change(mut s, Msg.TestNote)
+    change(mut s, Msg.Import)
+    change(mut s, Msg.Export)
+    change(mut s, Msg.PickRelease)
+    change(mut s, Msg.CheckLinks)
+    change(mut s, Msg.OpenMonitor)
+    change(mut s, Msg.CompareNet)
+    change_profile(mut s, 1u64)
+    assert !s.testing[6u64] && !s.searching && !s.picking && s.wish is .None
+    assert s.notes.is_empty() && next_note(mut s) is .None
+    assert s.asks.is_empty()
+    s.asks.push(pulse.jobs.Job.Links)
+    assert due_jobs(mut s).is_empty() && s.asks.is_empty()
 }
